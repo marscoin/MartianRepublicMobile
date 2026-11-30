@@ -14,6 +14,7 @@ import CivicCard from '../../components/CivicCard';
 import MarsFrame from '../../components/MarsFrame';
 import StatusStrip from '../../components/StatusStrip';
 import Journey, { JoinInvite } from '../onboarding/Journey';
+import RepublicTodo from './RepublicTodo';
 import {
   OrganizationCard,
   ResourceStatus,
@@ -292,6 +293,7 @@ export default function CivicHome() {
               ))}
             </>
           )}
+          <RepublicTodo />
           {around}
           {data?.organizations?.length ? (
             <>
