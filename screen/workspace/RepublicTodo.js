@@ -9,24 +9,30 @@ import { SectionHeading, SmallAction, styles } from './WorkspaceUi';
 
 const MAX_SHOWN = 5;
 
-// Where each kind of task leads, and what its button says.
+// Where each kind of task leads, what its button says, and what its time means.
 const ACTIONS = {
-  'approve-move': { label: 'Review', icon: 'shield', open: (navigation, ref) => navigation.navigate('ApproveMove', { txid: ref }) },
+  'approve-move': {
+    label: 'Review',
+    icon: 'shield',
+    due: 'Approve by',
+    open: (navigation, ref) => navigation.navigate('ApproveMove', { txid: ref }),
+  },
   vote: {
     label: 'Vote',
     icon: 'check-square',
+    due: 'Voting closes',
     open: (navigation, ref) => navigation.navigate('ProposalDetail', { proposalId: Number(ref) || ref }),
   },
   endorse: { label: 'Endorse', icon: 'user-check', open: navigation => navigation.navigate('CitizenScreen') },
 };
 
-const dueText = dueAt => {
+const dueText = (dueAt, prefix = 'Until') => {
   if (!dueAt) return '';
   const date = new Date(dueAt);
   if (Number.isNaN(date.getTime())) return '';
   const day = date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
   const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  return `Until ${day}, ${time}`;
+  return `${prefix} ${day}, ${time}`;
 };
 
 // "Your Republic to-do": what this citizen can act on now, most urgent first.
@@ -65,7 +71,7 @@ export default function RepublicTodo() {
           <MarsFrame key={`${item.kind}:${item.ref}`} tab style={todo.card} testID={`Todo-${item.kind}`}>
             <Text style={styles.cardTitle}>{item.title}</Text>
             {item.detail ? <Text style={styles.secondaryText}>{item.detail}</Text> : null}
-            {item.dueAt ? <Text style={styles.caption}>{dueText(item.dueAt)}</Text> : null}
+            {item.dueAt ? <Text style={styles.caption}>{dueText(item.dueAt, action.due)}</Text> : null}
             <SmallAction title={action.label} icon={action.icon} onPress={() => action.open(navigation, item.ref)} />
           </MarsFrame>
         );
