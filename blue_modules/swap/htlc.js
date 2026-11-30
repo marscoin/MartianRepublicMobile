@@ -14,6 +14,24 @@ const SEQUENCE = 0xfffffffe;
 
 const isBytes = (value, length) => Buffer.isBuffer(value) && value.length === length;
 
+// The contract checks only that the secret hashes to the payment hash, so a
+// secret may be any length a witness item can have: up to 520 bytes. A seller
+// who claims with a secret of another length than the usual 32 bytes must not
+// leave the buyer unable to read it or use it.
+export const MAX_SECRET_BYTES = 520;
+
+export const isSecretFor = (item, hash160) =>
+  Buffer.isBuffer(item) && item.length <= MAX_SECRET_BYTES && bitcoin.crypto.hash160(item).equals(hash160);
+
+// The payment hash inside a contract script built by buildHtlcScript.
+export function scriptPaymentHash(script) {
+  const chunks = Buffer.isBuffer(script) ? bitcoin.script.decompile(script) : null;
+  if (!chunks || chunks[0] !== OPS.OP_IF || chunks[1] !== OPS.OP_HASH160 || !isBytes(chunks[2], 20)) {
+    throw new Error('Invalid swap contract.');
+  }
+  return chunks[2];
+}
+
 export function hex(value, length, label) {
   if (typeof value !== 'string' || !/^([0-9a-f]{2})+$/.test(value) || value.length !== length * 2) {
     throw new Error(`Invalid ${label}.`);
@@ -77,8 +95,21 @@ function spend({ script, txid, vout, value, fee, privkey, destination, network, 
 
 // Claim with the secret. `value` must be the actual amount of the output being
 // spent: the signature commits to it, so an agreed amount is not sufficient.
+// Any secret the contract accepts is accepted here, whatever its length.
 export function buildClaimTx({ script, txid, vout, value, fee, preimage, privkey, destination, network }) {
-  if (!isBytes(preimage, 32)) throw new Error('Invalid swap secret.');
+  if (!isSecretFor(preimage, scriptPaymentHash(script))) throw new Error('Invalid swap secret.');
+  return claimWith(preimage, { script, txid, vout, value, fee, privkey, destination, network });
+}
+
+// A signed claim with 32 zero bytes where the secret goes, for the watchtower,
+// which puts the secret in once it appears. The signature does not cover the
+// secret, so the claim stays valid once it is filled in.
+export function buildClaimTemplate({ script, txid, vout, value, fee, privkey, destination, network }) {
+  scriptPaymentHash(script);
+  return claimWith(Buffer.alloc(32), { script, txid, vout, value, fee, privkey, destination, network });
+}
+
+function claimWith(preimage, { script, txid, vout, value, fee, privkey, destination, network }) {
   return spend({
     script,
     txid,
@@ -109,8 +140,9 @@ export function buildRefundTx({ script, txid, vout, value, fee, locktime, privke
   });
 }
 
-// Find the secret in a transaction that claimed an HTLC. Matching the known
-// hash directly means an unrelated 32-byte witness item can never be accepted.
+// Find the secret in a transaction that claimed an HTLC. Any witness item that
+// hashes to the payment hash is the secret, whatever its length; matching the
+// known hash means an unrelated item can never be accepted.
 export function extractPreimage(txHex, hash160) {
   let tx;
   try {
@@ -120,7 +152,7 @@ export function extractPreimage(txHex, hash160) {
   }
   for (const input of tx.ins) {
     for (const item of input.witness) {
-      if (item.length === 32 && bitcoin.crypto.hash160(item).equals(hash160)) return Buffer.from(item);
+      if (isSecretFor(item, hash160)) return Buffer.from(item);
     }
   }
   return null;

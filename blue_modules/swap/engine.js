@@ -17,6 +17,7 @@ import * as bitcoin from 'bitcoinjs-lib';
 import {
   BTC_NETWORK,
   MARS_NETWORK,
+  buildClaimTemplate,
   buildClaimTx,
   buildHtlcScript,
   buildRefundTx,
@@ -443,13 +444,12 @@ export function createSwapEngine({ chain, btc, store, swapKey, now, randomId, wa
         if (!refunds.some(item => item.txid === refund.txid)) refunds.push(refund);
       }
       if (!offered.length) return;
-      const claim = buildClaimTx({
+      const claim = buildClaimTemplate({
         script: contracts.mars,
         txid: swap.marsFunding.txid,
         vout: swap.marsFunding.vout,
         value: swap.marsFunding.value,
         fee: MARS_SPEND_FEE,
-        preimage: Buffer.alloc(32), // placeholder; the signature does not cover it
         privkey: swapKey(swap.keyIndex),
         destination: swap.marsDestination,
         network: MARS_NETWORK,

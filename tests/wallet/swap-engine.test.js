@@ -1,6 +1,6 @@
 import * as bitcoin from 'bitcoinjs-lib';
 import { createSwapEngine, SwapState, swapContracts } from '../../blue_modules/swap/engine';
-import { BTC_NETWORK, MARS_NETWORK, buildClaimTx, extractPreimage, headerMerkleRoot, htlcOutputScript } from '../../blue_modules/swap/htlc';
+import { BTC_NETWORK, MARS_NETWORK, extractPreimage, headerMerkleRoot, htlcOutputScript } from '../../blue_modules/swap/htlc';
 import { createBtcWallet } from '../../blue_modules/swap/btc-wallet';
 
 // A simulated pair of chains, relay and maker. All keys are synthetic.
@@ -20,7 +20,7 @@ const txHexPaying = (script, value, salt = 1) => {
   return tx;
 };
 
-function world() {
+function world({ secret = preimage } = {}) {
   const state = {
     time: 1794000000000,
     marsHeight: 3598300,
@@ -221,7 +221,7 @@ function world() {
     marsAmount: 7050000000,
     btcAmount: 6244,
     makerPubkey: maker.publicKey.toString('hex'),
-    paymentHash: paymentHash.toString('hex'),
+    paymentHash: bitcoin.crypto.hash160(secret).toString('hex'),
     marsLocktime: state.marsHeight + 480,
     expiresAt: state.time / 1000 + 900,
     ...overrides,
@@ -238,17 +238,16 @@ function world() {
     const contracts = swapContracts(swap);
     const funding = [...state.btcTxs.values()].map(({ tx }) => tx).find(tx => tx.outs.some(out => out.script.equals(contracts.btcOutput)));
     const vout = funding.outs.findIndex(out => out.script.equals(contracts.btcOutput));
-    const tx = buildClaimTx({
-      script: contracts.btc,
-      txid: funding.getId(),
-      vout,
-      value: funding.outs[vout].value,
-      fee: 600,
-      preimage,
-      privkey: makerKey,
-      destination: MAKER_BTC,
-      network: BTC_NETWORK,
-    });
+    // Built here rather than with the app's own claim code, as another
+    // wallet would: [signature, secret, 1, script].
+    const value = funding.outs[vout].value;
+    const tx = new bitcoin.Transaction();
+    tx.version = 2;
+    tx.addInput(Buffer.from(funding.getId(), 'hex').reverse(), vout, 0xfffffffe);
+    tx.addOutput(bitcoin.address.toOutputScript(MAKER_BTC, BTC_NETWORK), value - 600);
+    const digest = tx.hashForWitnessV0(0, contracts.btc, value, bitcoin.Transaction.SIGHASH_ALL);
+    const signature = bitcoin.script.signature.encode(maker.sign(digest), bitcoin.Transaction.SIGHASH_ALL);
+    tx.setWitness(0, [signature, secret, Buffer.from([1]), contracts.btc]);
     state.btcTxs.set(tx.getId(), { tx, confirmed: true });
     return tx;
   };
@@ -337,6 +336,25 @@ describe('Atomic swap engine (Bitcoin to Marscoin)', () => {
     await w.engine.advance(swap);
     expect(swap.state).toBe(SwapState.COMPLETED);
     expect(new Set(w.state.mars.broadcasts).size).toBe(1);
+  });
+
+  it.each([33, 1, 520])('claims Marscoin when the seller collects with a %i-byte secret', async length => {
+    // The contract accepts any secret up to 520 bytes. Reading only 32-byte
+    // secrets left the buyer waiting forever while the seller kept the Bitcoin.
+    const secret = Buffer.alloc(length, 0x42);
+    const w = world({ secret });
+    const swap = await toReadyToPay(w);
+    w.fundWallet(50000);
+    await w.engine.pay(swap, w.wallet);
+    w.makerClaimsBtc(swap);
+    await w.engine.advance(swap);
+    expect(swap.preimage).toBe(secret.toString('hex'));
+    expect(swap.state).toBe(SwapState.CLAIMING);
+    const claim = bitcoin.Transaction.fromHex(w.state.mars.broadcasts[0]);
+    expect(claim.ins[0].witness[1]).toEqual(secret);
+    w.confirmAll();
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.COMPLETED);
   });
 
   it('saves the swap before announcing it and never stores a private key', async () => {

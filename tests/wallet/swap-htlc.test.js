@@ -2,6 +2,7 @@ import * as bitcoin from 'bitcoinjs-lib';
 import {
   BTC_NETWORK,
   MARS_NETWORK,
+  buildClaimTemplate,
   buildClaimTx,
   buildHtlcScript,
   buildRefundTx,
@@ -10,8 +11,10 @@ import {
   headerMerkleRoot,
   htlcAddress,
   htlcOutputScript,
+  isSecretFor,
   merkleRoot,
   outputsPaying,
+  scriptPaymentHash,
   spendsOutpoint,
 } from '../../blue_modules/swap/htlc';
 
@@ -123,6 +126,70 @@ describe('Atomic swap contracts', () => {
     expect(extractPreimage(MARS_CLAIM, Buffer.alloc(20, 7))).toBeNull();
     expect(extractPreimage(BTC_REFUND, hash160)).toBeNull();
     expect(extractPreimage('not a transaction', hash160)).toBeNull();
+  });
+
+  describe('secrets of any length the contract accepts', () => {
+    // The script hashes whatever item it is given; only the 520-byte limit on
+    // witness items bounds a secret. A seller may claim with any such length.
+    const contractFor = secret =>
+      buildHtlcScript({ hash160: bitcoin.crypto.hash160(secret), recipientPubkey: maker, senderPubkey: taker, locktime: 975238 });
+    const claimWith = (secret, script = contractFor(secret)) =>
+      buildClaimTx({
+        script,
+        txid: PREVOUT,
+        vout: 1,
+        value: 6239,
+        fee: 200,
+        preimage: secret,
+        privkey: makerKey,
+        destination: 'bc1qxtts9kqcd22ck5upvrhz9zs3geaufp66my95e6',
+        network: BTC_NETWORK,
+      });
+
+    it.each([1, 31, 33, 64, 520])('claims with a %i-byte secret and reads it back from the claim', length => {
+      const secret = Buffer.alloc(length, 0xa5);
+      const claim = claimWith(secret);
+      expect(claim.ins[0].witness[1]).toEqual(secret);
+      expect(verifies(claim, contractFor(secret), 6239, maker)).toBe(true);
+      expect(extractPreimage(claim.toHex(), bitcoin.crypto.hash160(secret))).toEqual(secret);
+    });
+
+    it('never takes another witness item for the secret', () => {
+      const secret = Buffer.alloc(33, 0x5a);
+      const claim = claimWith(secret);
+      expect(extractPreimage(claim.toHex(), bitcoin.crypto.hash160(Buffer.alloc(33, 0x5b)))).toBeNull();
+      expect(extractPreimage(claim.toHex(), hash160)).toBeNull();
+    });
+
+    it('refuses a secret the contract would reject: wrong hash, or longer than a witness item may be', () => {
+      expect(() => claimWith(Buffer.alloc(33, 1), contractFor(Buffer.alloc(33, 2)))).toThrow('Invalid swap secret');
+      expect(() => claimWith(preimage, contractFor(Buffer.alloc(32, 2)))).toThrow('Invalid swap secret');
+      expect(() => claimWith(Buffer.alloc(521, 1))).toThrow('Invalid swap secret');
+      expect(isSecretFor(Buffer.alloc(521, 1), bitcoin.crypto.hash160(Buffer.alloc(521, 1)))).toBe(false);
+      expect(isSecretFor(Buffer.alloc(520, 1), bitcoin.crypto.hash160(Buffer.alloc(520, 1)))).toBe(true);
+    });
+
+    it('reads the payment hash back out of a contract', () => {
+      expect(scriptPaymentHash(marsScript())).toEqual(hash160);
+      expect(() => scriptPaymentHash(Buffer.from('51', 'hex'))).toThrow('Invalid swap contract');
+    });
+
+    it('signs a watchtower claim with 32 zero bytes where the secret goes', () => {
+      const template = buildClaimTemplate({
+        script: marsScript(),
+        txid: PREVOUT,
+        vout: 0,
+        value: 7050000000,
+        fee: 100000,
+        privkey: takerKey,
+        destination: MARS_ADDRESS,
+        network: MARS_NETWORK,
+      });
+      expect(template.ins[0].witness[1]).toEqual(Buffer.alloc(32));
+      expect(verifies(template, marsScript(), 7050000000, taker)).toBe(true);
+      // Filling in the secret leaves the signature valid: it does not cover the witness.
+      expect(template.ins[0].witness[0]).toEqual(bitcoin.Transaction.fromHex(MARS_CLAIM).ins[0].witness[0]);
+    });
   });
 
   it('recognises which outpoint a transaction spends and which outputs pay a contract', () => {
