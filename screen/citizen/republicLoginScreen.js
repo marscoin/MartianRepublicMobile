@@ -4,7 +4,15 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import axios from 'axios';
 import { BlueStorageContext } from '../../blue_modules/storage-context';
-import { REPUBLIC_LOGIN_HOST, parseRepublicLogin, secondsLeft, submitRepublicLogin } from '../../blue_modules/republic-login';
+import {
+  LOGIN_UNVERIFIED_WARNING,
+  REPUBLIC_LOGIN_HOST,
+  fetchRepublicLoginInfo,
+  loginRequestLine,
+  parseRepublicLogin,
+  secondsLeft,
+  submitRepublicLogin,
+} from '../../blue_modules/republic-login';
 import { CivicBack, CivicBrand, CivicButton, civicColors, civicStyles } from '../../components/CivicUi';
 
 const SAID = {
@@ -28,12 +36,24 @@ export default function RepublicLoginScreen() {
   const lock = useRef(false);
   const [left, setLeft] = useState(() => secondsLeft(login));
   const [state, setState] = useState('ready'); // ready | busy | signed_in | expired | refused | busy_server | failed
+  // What the website says about the browser that asked: undefined while asking,
+  // null when it cannot say.
+  const [info, setInfo] = useState(undefined);
 
   useEffect(() => {
     if (!login || state === 'signed_in') return;
     const timer = setInterval(() => setLeft(secondsLeft(login)), 1000);
     return () => clearInterval(timer);
   }, [login, state]);
+
+  useEffect(() => {
+    if (!login) return;
+    let current = true;
+    fetchRepublicLoginInfo({ login, get: axios.get }).then(found => current && setInfo(found));
+    return () => {
+      current = false;
+    };
+  }, [login]);
 
   const signIn = async () => {
     if (lock.current || !wallet || !login) return;
@@ -58,7 +78,8 @@ export default function RepublicLoginScreen() {
         ? SAID.busy
         : SAID[state] || (left <= 0 ? SAID.expired : null);
   const done = state === 'signed_in';
-  const canSign = !!login && !!wallet && left > 0 && (state === 'ready' || state === 'failed');
+  // Not before the person has seen what the website says about the request.
+  const canSign = !!login && !!wallet && left > 0 && info !== undefined && (state === 'ready' || state === 'failed');
 
   return (
     <SafeAreaView style={civicStyles.screen} edges={['top', 'left', 'right']}>
@@ -68,11 +89,19 @@ export default function RepublicLoginScreen() {
         <Text style={civicStyles.title}>{done ? 'You are signed in.' : 'Sign in on the website?'}</Text>
         {done ? (
           <Text style={civicStyles.body}>Go back to your browser: the Martian Republic opens there as you.</Text>
-        ) : (
-          <Text style={civicStyles.body}>
-            A browser showing {REPUBLIC_LOGIN_HOST} asks to sign in with your civic identity. Continue only if you opened the sign-in page
-            yourself, just now.
+        ) : info ? (
+          <Text style={civicStyles.body} testID="RepublicLoginRequest">
+            {loginRequestLine(info)}
           </Text>
+        ) : (
+          <>
+            <Text style={civicStyles.body}>
+              A browser showing {REPUBLIC_LOGIN_HOST} asks to sign in with your civic identity. Continue only if you opened the sign-in page
+              yourself, just now.
+            </Text>
+            {info === null && login ? <Text style={[civicStyles.body, styles.problem]}>{LOGIN_UNVERIFIED_WARNING}</Text> : null}
+            {info === undefined && login ? <Text style={styles.note}>Asking the website which browser this code is for…</Text> : null}
+          </>
         )}
         <View style={styles.panel}>
           <Text style={civicStyles.eyebrow}>WEBSITE</Text>

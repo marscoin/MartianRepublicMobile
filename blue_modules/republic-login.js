@@ -89,6 +89,53 @@ export function signRepublicLogin(wallet, login) {
   return { addr, pubk: key.publicKey.toString('hex'), msg, sig: signCivicMessage(wallet, msg) };
 }
 
+// ---- Which browser asked --------------------------------------------------
+// Before signing, the app asks the website which browser opened this code and
+// when, so a person tricked into scanning someone else's code can see that the
+// request is not theirs. No sign-in is needed to ask.
+
+const LOGIN_INFO_URL = `https://${REPUBLIC_LOGIN_HOST}/api/qrlogin/info`;
+export const LOGIN_INFO_TIMEOUT_MS = 8000;
+/** Shown under the usual prompt when the website cannot say who asked. */
+export const LOGIN_UNVERIFIED_WARNING = 'Only approve if you are signing in on martianrepublic.org yourself right now.';
+
+export const republicLoginInfoUrl = ({ sid }) => `${LOGIN_INFO_URL}?sid=${encodeURIComponent(sid)}`;
+
+// Control, invisible and text-direction characters could make the name read
+// as something else; they are dropped.
+// eslint-disable-next-line no-control-regex
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+
+function readLoginInfo(data, now) {
+  if (!data || typeof data !== 'object') return null;
+  const browser = typeof data.browser === 'string' ? data.browser.replace(HIDDEN, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+  const requestedAt = typeof data.requested_at === 'string' ? Date.parse(data.requested_at) : NaN;
+  const expiresAt = typeof data.expires_at === 'string' ? Date.parse(data.expires_at) : NaN;
+  if (!browser || !Number.isFinite(requestedAt) || !Number.isFinite(expiresAt) || expiresAt <= now) return null;
+  return { browser, requestedAt, expiresAt };
+}
+
+/**
+ * The website's description of the browser that showed this code:
+ * { browser, requestedAt, expiresAt } (times in milliseconds), or null when the
+ * code is not open there (404) or the website could not be asked.
+ * `get(url, config)` is axios.get or a stand-in for tests.
+ */
+export async function fetchRepublicLoginInfo({ login, get, now = Date.now(), timeout = LOGIN_INFO_TIMEOUT_MS }) {
+  try {
+    const response = await get(republicLoginInfoUrl(login), { timeout, headers: { Accept: 'application/json' } });
+    return response?.status === 200 ? readLoginInfo(response.data, now) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** "Sign in on the website: Chrome on Linux, requested 2 min ago" */
+export function loginRequestLine(info, now = Date.now()) {
+  const minutes = Math.floor(Math.max(0, now - info.requestedAt) / 60000);
+  return `Sign in on the website: ${info.browser}, requested ${minutes < 1 ? 'just now' : `${minutes} min ago`}`;
+}
+
 const OUTCOMES = {
   200: 'signed_in',
   404: 'expired', // the challenge is gone: a newer code is on the screen, or it was used
