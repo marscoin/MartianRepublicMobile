@@ -16,6 +16,16 @@ jest.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: jest.fn(() => ({ remove: jest.fn() })) },
 }));
 jest.mock('electrum-client', () => jest.fn());
+// The keychain outlives the app's own storage: deleting the app on iOS leaves it.
+const mockKeychainItems = new Map();
+jest.mock('react-native-keychain', () => ({
+  ACCESSIBLE: { AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 'AccessibleAfterFirstUnlockThisDeviceOnly' },
+  setGenericPassword: jest.fn(async (username, password, options) => {
+    mockKeychainItems.set(options.service, { username, password, options });
+    return { service: options.service };
+  }),
+  getGenericPassword: jest.fn(async options => mockKeychainItems.get(options.service) || false),
+}));
 jest.mock('../../class/rng', () => ({ randomBytes: jest.fn() }));
 jest.mock('../../blue_modules/MARSConnection', () => ({
   multiGetUtxoByAddress: jest.fn(),
@@ -150,5 +160,55 @@ describe('maker screen status', () => {
       'Not enough confirmed Marscoin to offer right now.',
     );
     expect(swap.describeMakerFailure({})).toBe('Offers could not be refreshed. Trying again shortly.');
+  });
+});
+
+describe('after the app is deleted and installed again', () => {
+  // A fresh copy of the app with empty AsyncStorage; the keychain stays.
+  const reinstall = () => {
+    let loaded;
+    jest.isolateModules(() => {
+      require('electrum-client').mockImplementation(ElectrumClient.getMockImplementation());
+      loaded = { app: require('../../blue_modules/swap'), storage: require('@react-native-async-storage/async-storage') };
+    });
+    return loaded;
+  };
+  const now = () => Math.floor(Date.now() / 1000);
+  beforeEach(() => mockKeychainItems.clear());
+
+  it('brings back paid swaps and seller locks from the keychain', async () => {
+    const paid = { id: 's1', walletId: 'wallet-1', state: 'btc_sent', createdAt: now(), keyIndex: 0, btcLocktime: 975024 };
+    const locked = { id: 'm1', walletId: 'wallet-1', state: 'mars_locked', createdAt: now(), keyPath: [5, 9], marsLocktime: 3612480 };
+    mockKeychainItems.set('org.martianrepublic.swaps.backup.v1', { password: JSON.stringify([paid]) });
+    mockKeychainItems.set('org.martianrepublic.maker.backup.v1', { password: JSON.stringify([locked]) });
+    const { app, storage } = reinstall();
+    expect(await storage.getItem('org.martianrepublic.swaps.v1')).toBeNull();
+    expect(await app.hasUnfinishedSwaps('wallet-1')).toBe(true);
+    expect(JSON.parse(await storage.getItem('org.martianrepublic.swaps.v1'))).toEqual([paid]);
+    expect(await app.hasUnfinishedMakerSwaps('wallet-1')).toBe(true);
+    expect(JSON.parse(await storage.getItem('org.martianrepublic.maker.v1'))).toEqual([locked]);
+  });
+
+  it('copies seller records still in play to the keychain as they change', async () => {
+    const { app, storage } = reinstall();
+    await storage.setItem(
+      'org.martianrepublic.maker.v1',
+      JSON.stringify([
+        { id: 'aa', walletId: 'wallet-1', state: 'offered', createdAt: now(), expiresAt: now() - 10, keyPath: [1, 2] },
+        { id: 'bb', walletId: 'wallet-1', state: 'mars_locked', createdAt: now(), keyPath: [3, 4], lastProblem: 'offline' },
+      ]),
+    );
+    answer.mockImplementation(async method => (method === 'atomicswap.cancel_offer' ? true : null));
+    const wallet = {
+      getID: () => 'wallet-1',
+      _getSeed: () => Buffer.alloc(64, 7),
+      _getExternalAddressByIndex: () => 'MLKapgvhusgGSAhTpedoVkMbnBgZssngTL',
+    };
+    await app.withdrawOffers(wallet); // takes the untaken offer off the relay and forgets it
+    expect(JSON.parse(await storage.getItem('org.martianrepublic.maker.v1')).map(record => record.id)).toEqual(['bb']);
+    const backup = mockKeychainItems.get('org.martianrepublic.maker.backup.v1');
+    const kept = { id: 'bb', walletId: 'wallet-1', state: 'mars_locked', createdAt: now(), keyPath: [3, 4] };
+    expect(JSON.parse(backup.password)).toEqual([kept]); // without the passing note
+    expect(backup.options.accessible).toBe('AccessibleAfterFirstUnlockThisDeviceOnly');
   });
 });

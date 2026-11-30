@@ -3,15 +3,17 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
+import * as Keychain from 'react-native-keychain';
 import { assertMarsMainnet } from '../mars-electrum-peer';
 import { MarsNetworkError, describeConnectionFailure, isConnectionFailure } from '../mars-electrum-link';
 import { createBtcWallet } from './btc-wallet';
-import { createSwapEngine, isSwapFinished } from './engine';
+import { SwapState, createSwapEngine, isSwapFinished } from './engine';
 import { createEsplora } from './esplora';
 import { createMarsSwapChain, SWAP_RELAY } from './mars-chain';
 import { DEFAULT_MAKER_CONFIG, OFFER_SECONDS, REFRESH_SECONDS, marketRate, normalizeMakerConfig, planOffers } from './automaker';
 import { MARS_NETWORK } from './htlc';
 import { MakerState, createMakerEngine, isMakerFinished } from './maker';
+import { MAKER_BACKUP_SERVICE, SWAP_BACKUP_SERVICE, createRecordBackup, restoreMissing } from './record-backup';
 import { randomBytes } from '../../class/rng';
 
 const bitcoin = require('bitcoinjs-lib');
@@ -122,7 +124,20 @@ async function requestOnce(method, params) {
 // ---- Local records ------------------------------------------------------------
 // Records hold no private keys (those are derived from the recovery phrase),
 // so they stay readable while the phone is locked and a refund is never blocked
-// by an unavailable keystore.
+// by an unavailable keystore. A copy of each record still in play is kept in
+// the keychain as well (record-backup.js): unlike AsyncStorage it survives
+// deleting and reinstalling the app on iOS, as the wallets do.
+
+// Settled swaps are still watched for stray Bitcoin for two weeks (engine.js).
+const WATCHED_SECONDS = 15 * 24 * 3600;
+const SETTLED_STATES = [SwapState.COMPLETED, SwapState.REFUNDED, SwapState.FAILED];
+const swapBackup = createRecordBackup({
+  keychain: Keychain,
+  service: SWAP_BACKUP_SERVICE,
+  keep: swap => !SETTLED_STATES.includes(swap.state) || Date.now() / 1000 - swap.createdAt < WATCHED_SECONDS,
+});
+// A failed backup never stops a swap: the AsyncStorage copy is the working one.
+const backUp = (backup, map) => backup.write([...map.values()]).catch(() => {});
 
 let records = null;
 let loading = null;
@@ -138,8 +153,13 @@ const publish = () => {
 function load() {
   loading =
     loading ||
-    AsyncStorage.getItem(STORAGE_KEY).then(raw => {
-      records = new Map((raw ? JSON.parse(raw) : []).map(swap => [swap.id, swap]));
+    AsyncStorage.getItem(STORAGE_KEY).then(async raw => {
+      const map = new Map((raw ? JSON.parse(raw) : []).map(swap => [swap.id, swap]));
+      // After a reinstall the keychain still holds what refunds need.
+      if (await restoreMissing(map, swapBackup).catch(() => 0)) {
+        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify([...map.values()]));
+      }
+      records = map;
       publish();
       return records;
     });
@@ -156,6 +176,7 @@ const store = {
     map.set(swap.id, swap);
     await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify([...map.values()]));
     publish();
+    await backUp(swapBackup, map);
   },
 };
 
@@ -288,6 +309,14 @@ const MAKER_KEY_PATH = "m/1017'/1'";
 const PRICE_FEED = 'https://price.marscoin.org/json/';
 const BTC_PRICE_FEED = 'https://mempool.space/api/v1/prices';
 
+// Seller records still in play: Marscoin locked, or about to be. An offer
+// nobody has taken locks nothing and simply expires.
+const makerBackup = createRecordBackup({
+  keychain: Keychain,
+  service: MAKER_BACKUP_SERVICE,
+  keep: record => record.state !== MakerState.OFFERED && !isMakerFinished(record),
+});
+
 let makerRecords = null;
 let makerLoading = null;
 let makerSnapshot = [];
@@ -302,8 +331,10 @@ const publishMaker = () => {
 function loadMaker() {
   makerLoading =
     makerLoading ||
-    Promise.all([AsyncStorage.getItem(MAKER_STORAGE_KEY), AsyncStorage.getItem(MAKER_CONFIG_KEY)]).then(([raw, rawConfig]) => {
-      makerRecords = new Map((raw ? JSON.parse(raw) : []).map(record => [record.id, record]));
+    Promise.all([AsyncStorage.getItem(MAKER_STORAGE_KEY), AsyncStorage.getItem(MAKER_CONFIG_KEY)]).then(async ([raw, rawConfig]) => {
+      const map = new Map((raw ? JSON.parse(raw) : []).map(record => [record.id, record]));
+      if (await restoreMissing(map, makerBackup).catch(() => 0)) await persistMaker(map);
+      makerRecords = map;
       let stored = null;
       try {
         stored = rawConfig ? JSON.parse(rawConfig) : null;
@@ -328,12 +359,14 @@ const makerStore = {
     map.set(record.id, record);
     await persistMaker(map);
     publishMaker();
+    await backUp(makerBackup, map);
   },
   async remove(id) {
     const map = await loadMaker();
     if (!map.delete(id)) return;
     await persistMaker(map);
     publishMaker();
+    await backUp(makerBackup, map);
   },
 };
 
