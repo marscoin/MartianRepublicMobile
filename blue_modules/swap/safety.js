@@ -41,7 +41,10 @@ export const MIN_REFUND_GAP_SECONDS = 3600;
 export const MIN_BTC_PAY_BLOCKS = 16;
 // Fixed by the protocol: both clients deduct it from the Marscoin contract.
 export const MARS_SPEND_FEE = 100000;
-// Virtual size of a one-input contract spend, rounded up.
+// Virtual size of a one-input contract spend, rounded up. Measured on this
+// app's own transactions: a Bitcoin refund is 127 vB and a claim with its
+// 32-byte secret 136 vB, both paying a native segwit address; 139 and 148 vB
+// to a script-hash address. Electrum-Mars uses 200, the size of its own spends.
 export const BTC_SPEND_VBYTES = 150;
 export const DUST = 546;
 // A maker claims Bitcoin only when the claim can confirm before the taker's

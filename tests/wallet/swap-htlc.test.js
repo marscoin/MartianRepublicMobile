@@ -17,6 +17,7 @@ import {
   scriptPaymentHash,
   spendsOutpoint,
 } from '../../blue_modules/swap/htlc';
+import { BTC_SPEND_VBYTES } from '../../blue_modules/swap/safety';
 
 // Vectors produced offline by the Electrum-Mars reference implementation
 // (electrum_mars/atomic_swap_htlc.py). Nothing here was ever broadcast.
@@ -190,6 +191,19 @@ describe('Atomic swap contracts', () => {
       // Filling in the secret leaves the signature valid: it does not cover the witness.
       expect(template.ins[0].witness[0]).toEqual(bitcoin.Transaction.fromHex(MARS_CLAIM).ins[0].witness[0]);
     });
+  });
+
+  it('fits its contract spends in the size the fee checks assume', () => {
+    // Claims and refunds of a Bitcoin contract, to the largest kind of
+    // address they can pay (a script hash), with a 32-byte secret.
+    const largest = 'bc1qvacw248n8qjszvjkxm27ctt4eq5aqamdvagvh7grjjcp978rugzqaf0g7k';
+    const terms = { script: btcScript(), txid: PREVOUT, vout: 1, value: 100000, fee: 500, destination: largest, network: BTC_NETWORK };
+    const claim = buildClaimTx({ ...terms, preimage, privkey: makerKey });
+    const refund = buildRefundTx({ ...terms, locktime: 975238, privkey: takerKey });
+    expect(claim.virtualSize()).toBeLessThanOrEqual(BTC_SPEND_VBYTES);
+    expect(refund.virtualSize()).toBeLessThanOrEqual(BTC_SPEND_VBYTES);
+    expect(claim.virtualSize()).toBe(148);
+    expect(refund.virtualSize()).toBe(139);
   });
 
   it('recognises which outpoint a transaction spends and which outputs pay a contract', () => {
