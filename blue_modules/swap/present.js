@@ -155,6 +155,16 @@ export function describeSwap(swap) {
 // remain before the buyer's refund opens. Unknown heights count as closed.
 export const payWindowOpen = (swap, btcHeight) => !btcWindowProblem({ btcHeight, btcLocktime: swap.btcLocktime });
 
+// Whether the app may be closed while a paid swap finishes. Only once the
+// watchtower has confirmed it holds the swap's signed transactions; until then
+// the phone itself must claim the Marscoin or recover the Bitcoin.
+export function closingAdvice(swap) {
+  if (swap.state !== SwapState.BTC_SENT && swap.state !== SwapState.CLAIMING) return null;
+  return swap.watch
+    ? 'You can close the app. Opening it now and then shows progress and adds a second safeguard.'
+    : 'Open the app now and then until the swap completes. It claims your Marscoin, or recovers your Bitcoin, while it is open.';
+}
+
 // "about 3 h 40 min" until a block height, from an average block time.
 export function timeUntil(blocks, secondsPerBlock) {
   if (blocks <= 0) return 'now';

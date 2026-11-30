@@ -5,7 +5,16 @@ import { useRoute } from '@react-navigation/native';
 import { celebrate } from '../../blue_modules/app-review';
 import { advanceSwaps, esplora, getSwapServices, swapChain, useSwaps } from '../../blue_modules/swap';
 import { SwapState, isSwapFinished } from '../../blue_modules/swap/engine';
-import { describeSwap, formatBtc, formatMars, formatSats, payWindowOpen, timeUntil, swapSubsteps } from '../../blue_modules/swap/present';
+import {
+  closingAdvice,
+  describeSwap,
+  formatBtc,
+  formatMars,
+  formatSats,
+  payWindowOpen,
+  timeUntil,
+  swapSubsteps,
+} from '../../blue_modules/swap/present';
 import {
   BTC_BLOCK_SECONDS,
   MARS_BLOCK_SECONDS,
@@ -211,13 +220,7 @@ export default function SwapDetail() {
           {swap.state === SwapState.CLAIMING ? (
             <Row label="Marscoin must be claimed within" value={timeUntil(marsBlocksLeft, MARS_BLOCK_SECONDS)} />
           ) : null}
-          {waitingOnMaker || swap.state === SwapState.CLAIMING ? (
-            <Text style={styles.caption}>
-              {swap.watch
-                ? 'You can close the app. Opening it now and then shows progress and adds a second safeguard.'
-                : 'Open the app now and then until the swap completes. It claims your Marscoin, or recovers your Bitcoin, while it is open.'}
-            </Text>
-          ) : null}
+          {closingAdvice(swap) ? <Text style={styles.caption}>{closingAdvice(swap)}</Text> : null}
         </View>
       ) : null}
 

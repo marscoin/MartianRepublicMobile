@@ -194,6 +194,25 @@ describe('Swap screens', () => {
     expect(mockNavigate).toHaveBeenCalledWith('SwapDetail', { swapId: 's1' });
   });
 
+  it('promises the app can be closed only once the watchtower has the swap', async () => {
+    const tree = await render(SwapHome);
+    await act(async () => tree.root.findAll(node => node.props.title === 'Swap' && node.props.onPress)[0].props.onPress());
+    const body = Alert.alert.mock.calls[0][1];
+    expect(body).not.toMatch(/completes even if your phone is off/);
+    expect(body).toMatch(/Until the swap screen says the watchtower has it, open the app now and then/);
+
+    mockSwaps = [swap(SwapState.BTC_SENT)];
+    let output = text(await render(SwapHome));
+    expect(output).not.toContain('You can close the app');
+    expect(output).toContain('Open the app now and then until the swap completes');
+
+    mockSwaps = [swap(SwapState.BTC_SENT, { watch: { id: 'f'.repeat(64), registeredAt: 1794000000 } })];
+    output = text(await render(SwapHome));
+    expect(output).toContain('You can close the app');
+    mockParams = { swapId: 's1' };
+    expect(text(await render(SwapDetail))).toContain('You can close the app');
+  });
+
   it('blocks a second swap while one is in progress and reports load failures', async () => {
     mockSwaps = [swap(SwapState.WAITING_MARS)];
     mockEngine.listOffers.mockRejectedValue(new Error('Unable to reach the Marscoin swap relay. Check your connection and try again.'));
