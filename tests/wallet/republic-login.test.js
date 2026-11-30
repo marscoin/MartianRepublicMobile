@@ -127,8 +127,8 @@ describe('Signing in on martianrepublic.org with the phone', () => {
       expect(get.mock.calls[0][0]).toBe(`https://martianrepublic.org/api/qrlogin/info?sid=${sid}`);
       expect(get.mock.calls[0][1].timeout).toBeGreaterThan(0);
       expect(info).toEqual({ browser: 'Chrome on Linux', requestedAt: at(0), expiresAt: at(600) });
-      expect(loginRequestLine(info, now)).toBe('Sign in on the website: Chrome on Linux, requested 2 min ago');
-      expect(loginRequestLine(info, at(20))).toBe('Sign in on the website: Chrome on Linux, requested just now');
+      expect(loginRequestLine(info, now)).toBe('Requested by Chrome on Linux, 2 min ago');
+      expect(loginRequestLine(info, at(20))).toBe('Requested by Chrome on Linux, just now');
     });
 
     it('has nothing to show when the code is not open, the site cannot be reached, or the answer is odd', async () => {

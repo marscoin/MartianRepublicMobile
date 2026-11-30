@@ -15,8 +15,8 @@ const LOGIN_PATH = '/api/marsauth';
 // message that is signed.
 const TOKEN = /^[A-Za-z0-9_-]{8,128}$/;
 const HEX_TIME = /^[0-9a-f]{1,12}$/i;
-// The server accepts a code for 600 seconds; the app leaves time for the request.
-export const LOGIN_MAX_AGE_S = 570;
+// The website accepts a signature for 300 seconds after it shows the code; the app leaves time for the request.
+export const LOGIN_MAX_AGE_S = 270;
 const LOGIN_MAX_AHEAD_S = 120;
 
 // Exactly https://martianrepublic.org/api/marsauth?… : no other scheme, host, port, user or path. Parsed by
@@ -130,10 +130,10 @@ export async function fetchRepublicLoginInfo({ login, get, now = Date.now(), tim
   }
 }
 
-/** "Sign in on the website: Chrome on Linux, requested 2 min ago" */
+/** "Requested by Chrome on Linux, 2 min ago" */
 export function loginRequestLine(info, now = Date.now()) {
   const minutes = Math.floor(Math.max(0, now - info.requestedAt) / 60000);
-  return `Sign in on the website: ${info.browser}, requested ${minutes < 1 ? 'just now' : `${minutes} min ago`}`;
+  return `Requested by ${info.browser}, ${minutes < 1 ? 'just now' : `${minutes} min ago`}`;
 }
 
 const OUTCOMES = {

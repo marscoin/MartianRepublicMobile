@@ -66,7 +66,7 @@ describe('Website sign-in confirmation', () => {
     const tree = await render();
     expect(axios.get.mock.calls[0][0]).toBe(`https://martianrepublic.org/api/qrlogin/info?sid=${issued}_0123456789abcdef0123`);
     const output = text(tree);
-    expect(output).toContain('Sign in on the website: Chrome on Linux, requested 3 min ago');
+    expect(output).toContain('Requested by Chrome on Linux, 3 min ago');
     expect(output).not.toContain('Only approve if');
     expect(signButton(tree).props.disabled).toBe(false);
     expect(axios.post).not.toHaveBeenCalled();
@@ -80,7 +80,7 @@ describe('Website sign-in confirmation', () => {
     const output = text(await render());
     expect(output).toContain('Continue only if you opened the sign-in page yourself, just now.');
     expect(output).toContain('Only approve if you are signing in on martianrepublic.org yourself right now.');
-    expect(output).not.toContain('Sign in on the website:');
+    expect(output).not.toContain('Requested by');
   });
 
   it('cannot be confirmed while the website is still being asked', async () => {
