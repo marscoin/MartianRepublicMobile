@@ -76,7 +76,7 @@ const RecordCard = ({ item, onPress }) => (
   <TouchableOpacity style={styles.postCard} onPress={onPress} activeOpacity={0.7} testID={`Record-${item.tag}`}>
     <View style={styles.postRow}>
       {typeof item.profile_image === 'string' && item.profile_image.startsWith('https://') ? (
-        <Image source={{ uri: item.profile_image }} style={styles.avatar} />
+        <Image source={{ uri: item.profile_image }} style={[styles.avatar, styles.avatarPlaceholder]} />
       ) : (
         <View style={[styles.avatar, styles.avatarPlaceholder]}>
           <MaterialCommunityIcons name="account" size={20} color="#666" />
