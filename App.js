@@ -23,7 +23,9 @@ import HandoffComponent from './components/handoff';
 import MenuElements from './components/MenuElements';
 import { updateExchangeRate } from './blue_modules/currency';
 
-import { configureCivicWallet } from './blue_modules/civic-api';
+import axios from 'axios';
+import { configureCivicWallet, getCivicSession } from './blue_modules/civic-api';
+import { fetchAccountCivicAddress, syncCivicWallet } from './blue_modules/civic-sync';
 
 
 
@@ -103,9 +105,20 @@ const App = () => {
   const civicWalletID = civicWallet?.getID();
   useEffect(() => {
     if (walletsInitialized) {
-      configureCivicWallet(civicWallet).catch(() => {
-        // Citizen screens expose a retry; wallet ownership is independent.
-      });
+      // When the Republic knows the account by a newer civic address and this
+      // phone holds that wallet, it becomes the civic wallet (see civic-sync).
+      const sync = accountAddress => syncCivicWallet({ wallets, civicWallet, accountAddress, saveToDisk }).catch(() => {});
+      configureCivicWallet(civicWallet)
+        .then(async token => {
+          if (!civicWallet || typeof token !== 'string') return;
+          const accountAddress = await fetchAccountCivicAddress({ token, get: axios.get }).catch(() => null);
+          if (accountAddress) await sync(accountAddress);
+        })
+        .catch(() => {
+          // Citizen screens expose a retry; wallet ownership is independent.
+          const session = getCivicSession();
+          if (session.status === 'moved' && session.movedTo) sync(session.movedTo);
+        });
     }
     // Balance refreshes replace the array, but must not create new API tokens.
     // eslint-disable-next-line react-hooks/exhaustive-deps

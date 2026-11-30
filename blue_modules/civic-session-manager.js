@@ -5,12 +5,15 @@ export function createCivicSessionManager({ storage, authenticate }) {
   let token;
   let pending;
   const rejected = new Set();
+  let movedTo = null;
   let snapshot = { address: null, status: 'signed-out' };
   const listeners = new Set();
   const publish = status => {
     snapshot = {
       address: wallet?._getExternalAddressByIndex(0) || null,
       status,
+      // Only a moved identity names where it went.
+      ...(status === 'moved' ? { movedTo } : {}),
     };
     listeners.forEach(listener => listener());
   };
@@ -34,6 +37,14 @@ export function createCivicSessionManager({ storage, authenticate }) {
         if (!nextToken) {
           const data = await authenticate(identity);
           checkIdentity();
+          if (typeof data?.moved_to === 'string') {
+            // The Republic has moved this identity to another address.
+            movedTo = data.moved_to;
+            await storage.remove(address);
+            checkIdentity();
+            publish('moved');
+            throw new Error('Your Republic identity has moved to another wallet.');
+          }
           if (data?.token === 'inactive') {
             await storage.remove(address);
             checkIdentity();
@@ -49,14 +60,16 @@ export function createCivicSessionManager({ storage, authenticate }) {
         publish('active');
         return token;
       } catch (error) {
-        if (current === generation && snapshot.status !== 'inactive') publish('unavailable');
+        if (current === generation && snapshot.status !== 'inactive' && snapshot.status !== 'moved') publish('unavailable');
         // HTTP errors can contain signed requests and bearer tokens.
         throw new Error(
           current !== generation
             ? 'The civic wallet changed. Please try again.'
             : snapshot.status === 'inactive'
               ? 'Your Republic account is inactive. Your wallets remain available.'
-              : 'Citizen services are unavailable. Check your connection and try again.',
+              : snapshot.status === 'moved'
+                ? 'Your Republic identity has moved to another wallet.'
+                : 'Citizen services are unavailable. Check your connection and try again.',
         );
       } finally {
         if (current === generation) pending = undefined;
@@ -68,6 +81,7 @@ export function createCivicSessionManager({ storage, authenticate }) {
     configure(nextWallet) {
       if (wallet?.getID() === nextWallet?.getID()) return;
       wallet = nextWallet;
+      movedTo = null;
       generation++;
       token = undefined;
       pending = undefined;
