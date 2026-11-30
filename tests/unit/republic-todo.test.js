@@ -16,7 +16,7 @@ jest.mock('../../blue_modules/civic-api', () => ({
 const mockGet = jest.fn();
 jest.mock('axios', () => ({ get: (...args) => mockGet(...args) }));
 
-const RepublicTodo = require('../../screen/workspace/RepublicTodo').default;
+const { default: RepublicTodo, applicant } = require('../../screen/workspace/RepublicTodo');
 
 const text = tree =>
   tree.root
@@ -41,4 +41,37 @@ it('labels a move approval and a vote by what their time means', async () => {
   expect(page).toContain('Voting closes ');
   expect(page).not.toContain('Until ');
   await act(async () => tree.unmount());
+});
+
+const ADA = 'MAbcdefghijkmnopqrstuvwxyz123456';
+
+it('Endorse opens the endorsement for that applicant, with their name and photo', async () => {
+  mockGet.mockImplementation(async url => {
+    if (url.includes('/api/citizen/')) {
+      return { data: { citizen: { firstname: 'Ada', lastname: 'Vance', avatar_link: 'https://ipfs.marscoin.org/ipfs/QmA', public_address: ADA } } };
+    }
+    return { data: [{ kind: 'endorse', title: 'Endorse Ada V.', detail: 'Applied for citizenship.', ref: ADA, due_at: null }] };
+  });
+  let tree;
+  await act(async () => {
+    tree = TestRenderer.create(<RepublicTodo />);
+  });
+  const button = tree.root.findAll(node => node.props.title === 'Endorse' && node.props.onPress)[0];
+  await act(async () => button.props.onPress());
+  expect(mockNavigation.navigate).toHaveBeenCalledWith('EndorseConfirmationScreen', {
+    person: {
+      address: ADA,
+      user: { fullname: 'Ada Vance', citizen: { displayname: undefined, avatar_link: 'https://ipfs.marscoin.org/ipfs/QmA', liveness_link: undefined } },
+    },
+  });
+  await act(async () => tree.unmount());
+});
+
+it('falls back to the name in the title, and never fetches for a malformed address', async () => {
+  const get = jest.fn(async () => {
+    throw new Error('offline');
+  });
+  expect(await applicant(ADA, { title: 'Endorse Ada V.' }, get)).toEqual({ address: ADA, user: { fullname: 'Ada V.', citizen: undefined } });
+  await applicant('../../admin', { title: 'Endorse X' }, get);
+  expect(get).toHaveBeenCalledTimes(1);
 });

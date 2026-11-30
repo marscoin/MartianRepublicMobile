@@ -23,8 +23,42 @@ const ACTIONS = {
     due: 'Voting closes',
     open: (navigation, ref) => navigation.navigate('ProposalDetail', { proposalId: Number(ref) || ref }),
   },
-  endorse: { label: 'Endorse', icon: 'user-check', open: navigation => navigation.navigate('CitizenScreen') },
+  endorse: {
+    label: 'Endorse',
+    icon: 'user-check',
+    // The item names the applicant's civic address: open their endorsement directly.
+    open: async (navigation, ref, item) => navigation.navigate('EndorseConfirmationScreen', { person: await applicant(ref, item) }),
+  },
 };
+
+const ADDRESS = /^M[1-9A-HJ-NP-Za-km-z]{25,34}$/;
+const httpsLink = link => (typeof link === 'string' && link.startsWith('https://') ? link : undefined);
+
+// The applicant to endorse: their civic address from the to-do item, with the
+// name and photo the Republic shows publicly. Without an answer, the name in
+// the item's title is used.
+export async function applicant(address, item, get = axios.get) {
+  let citizen = null;
+  if (ADDRESS.test(address || '')) {
+    try {
+      const response = await get(`https://martianrepublic.org/api/citizen/${encodeURIComponent(address)}`, { timeout: 6000 });
+      citizen = response?.data?.citizen || null;
+    } catch (_) {
+      // Shown without a photo.
+    }
+  }
+  const fromTitle = typeof item?.title === 'string' ? item.title.replace(/^Endorse\s+/, '') : '';
+  const fullname = [citizen?.firstname, citizen?.lastname].filter(x => typeof x === 'string' && x).join(' ') || fromTitle;
+  return {
+    address,
+    user: {
+      fullname,
+      citizen: citizen
+        ? { displayname: citizen.displayname, avatar_link: httpsLink(citizen.avatar_link), liveness_link: httpsLink(citizen.liveness_link) }
+        : undefined,
+    },
+  };
+}
 
 const dueText = (dueAt, prefix = 'Until') => {
   if (!dueAt) return '';
@@ -72,7 +106,7 @@ export default function RepublicTodo() {
             <Text style={styles.cardTitle}>{item.title}</Text>
             {item.detail ? <Text style={styles.secondaryText}>{item.detail}</Text> : null}
             {item.dueAt ? <Text style={styles.caption}>{dueText(item.dueAt, action.due)}</Text> : null}
-            <SmallAction title={action.label} icon={action.icon} onPress={() => action.open(navigation, item.ref)} />
+            <SmallAction title={action.label} icon={action.icon} onPress={() => action.open(navigation, item.ref, item)} />
           </MarsFrame>
         );
       })}
