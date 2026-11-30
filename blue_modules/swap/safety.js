@@ -26,8 +26,9 @@ export const MARS_SPEND_FEE = 100000;
 export const BTC_SPEND_VBYTES = 150;
 export const DUST = 546;
 // A maker claims Bitcoin only when the claim can confirm before the taker's
-// refund opens: the claim reveals the secret.
-export const MAKER_CLAIM_MARGIN_BLOCKS = 3;
+// refund opens: the claim reveals the secret. Twelve blocks (about two hours)
+// leave room for a run of slow blocks or a fee spike; three did not.
+export const MAKER_CLAIM_MARGIN_BLOCKS = 12;
 // Confirmations of the taker's Bitcoin before a maker reveals the secret.
 export const MAKER_BTC_CONFIRMATIONS = 2;
 

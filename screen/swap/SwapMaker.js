@@ -243,7 +243,7 @@ export default function SwapMaker() {
           marsAlert(
             'What to know before selling',
             '1. A buyer who accepts and never pays ties up that Marscoin for about sixteen hours. The relay limits how often one person can do this.\n\n' +
-              '2. The app collects Bitcoin only after two confirmations, and never in the last half hour before the buyer could take it back.\n\n' +
+              '2. The app collects Bitcoin only after two confirmations, and never in the last two hours before the buyer could take it back.\n\n' +
               '3. If you close the app after a buyer accepts, the sale unwinds: they get their Bitcoin back and you get your Marscoin back, each after its time lock.\n\n' +
               'Your price comes from public price feeds. Set a lowest price if you want a hard limit.',
           )
