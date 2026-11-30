@@ -228,6 +228,11 @@ const WalletDetails = (navigation) => {
       walletID: wallet.getID(),
     });
 
+  const navigateToMoveWallet = () =>
+    navigate('MoveWallet', {
+      walletID: wallet.getID(),
+    });
+
   const navigateToPaymentCodes = () =>
     navigate('PaymentCodeRoot', {
       screen: 'PaymentCodesList',
@@ -607,6 +612,19 @@ const WalletDetails = (navigation) => {
                   note="Check the addresses earlier versions of the Republic's wallet used for these recovery words."
                   onPress={navigateToFindOlderFunds}
                   testID="FindOlderFunds"
+                />
+              )}
+              {isOlderFundsWallet(wallet) && (
+                <DetailAction
+                  icon="shield"
+                  title="Move to a new wallet"
+                  note={
+                    wallet.civic
+                      ? 'If someone may know these words: new words, every coin moved, and your Republic identity moved after you confirm by email.'
+                      : 'If someone may know these words: a new wallet with new words, and every coin moved to it.'
+                  }
+                  onPress={navigateToMoveWallet}
+                  testID="MoveWallet"
                 />
               )}
               {wallet.allowBIP47() && isBIP47Enabled && <DetailAction icon="at-sign" title="Show payment codes" onPress={navigateToPaymentCodes} />}
