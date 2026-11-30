@@ -26,6 +26,7 @@ import { updateExchangeRate } from './blue_modules/currency';
 import axios from 'axios';
 import { configureCivicWallet, getCivicSession } from './blue_modules/civic-api';
 import { fetchAccountCivicAddress, syncCivicWallet } from './blue_modules/civic-sync';
+import { orderAfterMove } from './blue_modules/wallet-move';
 
 
 
@@ -53,6 +54,7 @@ const App = () => {
     wallets,
     addWallet,
     saveToDisk,
+    setWalletsWithNewOrder,
     fetchAndSaveWalletTransactions,
     refreshAllWalletTransactions,
     setSharedCosigner,
@@ -103,6 +105,14 @@ const App = () => {
 
   const civicWallet = wallets.find(candidate => candidate.civic);
   const civicWalletID = civicWallet?.getID();
+  // After a move, the civic wallet comes first and the moved one goes last.
+  useEffect(() => {
+    if (!walletsInitialized) return;
+    const ordered = orderAfterMove(wallets);
+    if (ordered !== wallets) setWalletsWithNewOrder(ordered);
+    // Runs when the civic wallet changes; balance refreshes keep the order.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [walletsInitialized, civicWalletID]);
   useEffect(() => {
     if (walletsInitialized) {
       // When the Republic knows the account by a newer civic address and this

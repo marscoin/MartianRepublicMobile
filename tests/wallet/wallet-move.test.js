@@ -19,6 +19,7 @@ import {
   maxMoveFee,
   planCoinMoves,
   requestCivicMove,
+  orderAfterMove,
   switchCivicWallet,
   verifyCoinMove,
 } from '../../blue_modules/wallet-move';
@@ -268,5 +269,30 @@ describe('switching the civic wallet after confirmation', () => {
   it('refuses to switch a wallet onto itself', () => {
     const wallet = walletFrom(OLD_WORDS);
     expect(() => switchCivicWallet({ oldWallet: wallet, newWallet: walletFrom(OLD_WORDS) })).toThrow('Choose a new wallet');
+  });
+});
+
+describe('wallet order after a move', () => {
+  const w = (name, flags = {}) => ({ name, ...flags });
+
+  it('puts the civic wallet first and the moved wallet last', () => {
+    const moved = w('old', { movedFromCivic: true });
+    const savings = w('savings');
+    const civic = w('new', { civic: true });
+    expect(orderAfterMove([moved, savings, civic]).map(x => x.name)).toEqual(['new', 'savings', 'old']);
+  });
+
+  it('leaves the list alone when nothing has moved, or the order is already right', () => {
+    const list = [w('a'), w('civic', { civic: true }), w('b')];
+    expect(orderAfterMove(list)).toBe(list);
+    const done = [w('new', { civic: true }), w('b'), w('old', { movedFromCivic: true })];
+    expect(orderAfterMove(done)).toBe(done);
+  });
+
+  it('switching then ordering leaves the new civic wallet in front', () => {
+    const oldWallet = walletFrom(OLD_WORDS).setCivic();
+    const newWallet = walletFrom(NEW_WORDS);
+    switchCivicWallet({ oldWallet, newWallet });
+    expect(orderAfterMove([oldWallet, newWallet])).toEqual([newWallet, oldWallet]);
   });
 });

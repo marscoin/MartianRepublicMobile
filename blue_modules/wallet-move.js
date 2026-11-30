@@ -199,6 +199,22 @@ export async function civicMoveStatus({ ref, get, newAddress }) {
 }
 
 /**
+ * The wallet list once an identity has moved: the civic wallet first and every
+ * wallet marked as moved last, so the phone never opens on a wallet that must
+ * not be used. The same array comes back when nothing has moved or the order
+ * is already right.
+ */
+export function orderAfterMove(wallets) {
+  const list = Array.isArray(wallets) ? wallets : [];
+  if (!list.some(wallet => wallet?.movedFromCivic)) return wallets;
+  const civic = list.filter(wallet => wallet?.civic && !wallet?.movedFromCivic);
+  const moved = list.filter(wallet => wallet?.movedFromCivic);
+  const rest = list.filter(wallet => !civic.includes(wallet) && !moved.includes(wallet));
+  const ordered = [...civic, ...rest, ...moved];
+  return ordered.every((wallet, i) => wallet === list[i]) ? wallets : ordered;
+}
+
+/**
  * After the Republic confirms: the new wallet becomes the civic wallet and the
  * old one is marked so it is not used again. The caller saves to disk; the app
  * then signs in with the new wallet, which the Republic now knows.
