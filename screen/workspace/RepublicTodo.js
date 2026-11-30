@@ -4,6 +4,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import axios from 'axios';
 import { getCivicToken, useCivicSession } from '../../blue_modules/civic-api';
 import { fetchCivicTodo } from '../../blue_modules/civic-move-records';
+import { recentEndorsements } from '../../blue_modules/recent-endorsements';
 import MarsFrame from '../../components/MarsFrame';
 import { SectionHeading, SmallAction, styles } from './WorkspaceUi';
 
@@ -33,6 +34,8 @@ const ACTIONS = {
 
 const ADDRESS = /^M[1-9A-HJ-NP-Za-km-z]{25,34}$/;
 const httpsLink = link => (typeof link === 'string' && link.startsWith('https://') ? link : undefined);
+// The applicant's name as the to-do item's title gives it: "Endorse Ada Vance".
+const nameInTitle = item => (typeof item?.title === 'string' ? item.title.replace(/^Endorse\s+/, '') : '');
 
 // The applicant to endorse: their civic address from the to-do item, with the
 // name and photo the Republic shows publicly. Without an answer, the name in
@@ -47,7 +50,7 @@ export async function applicant(address, item, get = axios.get) {
       // Shown without a photo.
     }
   }
-  const fromTitle = typeof item?.title === 'string' ? item.title.replace(/^Endorse\s+/, '') : '';
+  const fromTitle = nameInTitle(item);
   const fullname = [citizen?.firstname, citizen?.lastname].filter(x => typeof x === 'string' && x).join(' ') || fromTitle;
   return {
     address,
@@ -75,19 +78,28 @@ export default function RepublicTodo() {
   const navigation = useNavigation();
   const session = useCivicSession();
   const [items, setItems] = useState([]);
+  // Applicants this phone endorsed whose endorsement the chain has not confirmed yet.
+  const [endorsed, setEndorsed] = useState([]);
 
   const load = useCallback(async () => {
     if (session.status !== 'active') {
       setItems([]);
+      setEndorsed([]);
       return;
     }
+    let fetched = null;
     try {
       const token = await getCivicToken();
-      setItems(await fetchCivicTodo({ token, get: axios.get }));
+      fetched = await fetchCivicTodo({ token, get: axios.get });
     } catch (_) {
       // Keep what was shown; the next visit tries again.
     }
-  }, [session.status]);
+    // Once the Republic stops listing an applicant, their endorsement is confirmed and forgotten here.
+    const listed = fetched ? fetched.filter(item => item.kind === 'endorse').map(item => item.ref) : undefined;
+    const recent = await recentEndorsements(session.address, { listed });
+    if (fetched) setItems(fetched);
+    setEndorsed(recent.map(entry => entry.recipient));
+  }, [session.status, session.address]);
 
   useFocusEffect(
     useCallback(() => {
@@ -101,6 +113,14 @@ export default function RepublicTodo() {
       <SectionHeading title="Your Republic to-do" />
       {items.slice(0, MAX_SHOWN).map(item => {
         const action = ACTIONS[item.kind];
+        if (item.kind === 'endorse' && endorsed.includes(item.ref)) {
+          return (
+            <MarsFrame key={`${item.kind}:${item.ref}`} tab style={todo.card} testID="Todo-endorsed">
+              <Text style={styles.cardTitle}>You endorsed {nameInTitle(item) || 'this applicant'}</Text>
+              <Text style={styles.secondaryText}>Waiting for the chain to confirm</Text>
+            </MarsFrame>
+          );
+        }
         return (
           <MarsFrame key={`${item.kind}:${item.ref}`} tab style={todo.card} testID={`Todo-${item.kind}`}>
             <Text style={styles.cardTitle}>{item.title}</Text>

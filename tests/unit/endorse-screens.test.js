@@ -1,5 +1,6 @@
-// The endorsement screens: where "Done" leads. Navigation is a stand-in that
-// records what the screen asked for.
+// The endorsement screens: where "Done" leads, and what an endorsement leaves
+// behind for Home's to-do. Navigation, the server and the chain are stand-ins
+// that record what the screens asked for.
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 
@@ -11,8 +12,59 @@ jest.mock('@react-navigation/native', () => ({
 }));
 jest.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }) => children }));
 jest.mock('react-native-elements', () => ({ Icon: () => null }));
+const mockAlert = jest.fn();
+jest.mock('../../components/MarsDialog', () => ({ marsAlert: (...args) => mockAlert(...args) }));
+jest.mock('../../blue_modules/storage-context', () => {
+  const { createContext } = require('react');
+  return { BlueStorageContext: createContext({}) };
+});
+jest.mock('../../blue_modules/civic-api', () => ({ getCivicToken: jest.fn(async () => 'session-token') }));
+let mockDraft = {};
+jest.mock('../../blue_modules/citizenship-draft', () => ({
+  readCitizenshipDraft: jest.fn(async () => mockDraft),
+  saveCitizenshipDraft: jest.fn(async () => {}),
+}));
+const mockPublish = jest.fn();
+jest.mock('../../blue_modules/citizenship-publication', () => ({
+  publishCitizenshipTransaction: (...args) => mockPublish(...args),
+}));
+jest.mock('../../models/networkTransactionFees', () => ({
+  __esModule: true,
+  default: { recommendedFees: async () => ({ mediumFee: 2 }) },
+}));
+jest.mock('../../blue_modules/MARSConnection', () => ({ waitTillConnected: jest.fn(async () => {}), getTxHex: jest.fn() }));
+const mockGet = jest.fn();
+const mockPost = jest.fn();
+jest.mock('axios', () => ({ get: (...args) => mockGet(...args), post: (...args) => mockPost(...args) }));
 
+const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+const { BlueStorageContext } = require('../../blue_modules/storage-context');
+const { recentEndorsements } = require('../../blue_modules/recent-endorsements');
 const EndorseSuccessScreen = require('../../screen/citizen/endorseSuccessScreen').default;
+const EndorseConfirmationScreen = require('../../screen/citizen/endorseConfirmationScreen').default;
+
+const ME = 'MHBba2wdTaxZkRisBTe69VJW5JHjTtjCU1';
+const ADA = 'MAbcdefghijkmnopqrstuvwxyz123456';
+const PHOTO = 'https://ipfs.marscoin.org/ipfs/QmPhoto';
+const civicWallet = { civic: true, _getExternalAddressByIndex: () => ME };
+const withWallet = element => <BlueStorageContext.Provider value={{ wallets: [civicWallet] }}>{element}</BlueStorageContext.Provider>;
+const ada = (citizen = { avatar_link: PHOTO }) => ({ address: ADA, user: { fullname: 'Ada Vance', citizen } });
+const text = tree =>
+  tree.root
+    .findAll(node => node.type === 'Text')
+    .map(node => node.children.map(child => (typeof child === 'string' ? child : '')).join(''))
+    .join('\n');
+const buttonTitled = (tree, title) =>
+  tree.root.findAll(node => node.props.accessibilityRole === 'button' && node.props.onPress && text({ root: node }).includes(title))[0];
+
+beforeEach(async () => {
+  await AsyncStorage.clear();
+  mockDraft = {};
+  mockAlert.mockReset();
+  mockPublish.mockReset();
+  mockGet.mockReset();
+  mockPost.mockReset();
+});
 
 const trees = [];
 async function render(element) {
@@ -72,5 +124,31 @@ describe('after an endorsement is submitted', () => {
     await act(async () => pressable(tree, 'EndorseDone').props.onPress());
     expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
     expect(mockNavigation.pop).not.toHaveBeenCalled();
+  });
+});
+
+describe('confirming an endorsement', () => {
+  const prepared = { address: ME, txid: 'ed'.repeat(32), txHex: '00', fee: 1000, status: 'prepared' };
+
+  it("remembers it for Home's to-do once it is submitted", async () => {
+    mockDraft = { publication: prepared };
+    mockPublish.mockResolvedValue({ ...prepared, status: 'submitted' });
+    mockNavigation = stack('CivicHome', 'EndorseConfirmationScreen');
+    mockParams = { person: ada() };
+    const tree = await render(withWallet(<EndorseConfirmationScreen />));
+    await act(async () => buttonTitled(tree, 'Confirm endorsement').props.onPress());
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('EndorseSuccessScreen', expect.objectContaining({ txid: prepared.txid }));
+    expect(await recentEndorsements(ME)).toEqual([expect.objectContaining({ recipient: ADA, txid: prepared.txid })]);
+  });
+
+  it('remembers nothing when the submission is not confirmed', async () => {
+    mockDraft = { publication: prepared };
+    mockPublish.mockRejectedValue(new Error('The network did not acknowledge the transaction.'));
+    mockNavigation = stack('CivicHome', 'EndorseConfirmationScreen');
+    mockParams = { person: ada() };
+    const tree = await render(withWallet(<EndorseConfirmationScreen />));
+    await act(async () => buttonTitled(tree, 'Confirm endorsement').props.onPress());
+    expect(mockAlert).toHaveBeenCalledWith('Submission pending', expect.any(String));
+    expect(await recentEndorsements(ME)).toEqual([]);
   });
 });

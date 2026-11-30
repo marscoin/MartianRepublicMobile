@@ -10,6 +10,7 @@ import { getCivicToken } from '../../blue_modules/civic-api';
 import { readCitizenshipDraft, saveCitizenshipDraft } from '../../blue_modules/citizenship-draft';
 import { endorsementRecipient, prepareEndorsement } from '../../blue_modules/civic-endorsement';
 import { publishCitizenshipTransaction } from '../../blue_modules/citizenship-publication';
+import { rememberEndorsement } from '../../blue_modules/recent-endorsements';
 import NetworkTransactionFees from '../../models/networkTransactionFees';
 import { CivicBack, CivicBrand, CivicButton, civicColors, civicStyles } from '../../components/CivicUi';
 
@@ -67,6 +68,8 @@ export default function EndorseConfirmationScreen() {
           saveDraft,
           findTransaction: MARSConnection.getTxHex,
         });
+        // Home's to-do lists this applicant until the chain confirms it: show it as done meanwhile.
+        await rememberEndorsement(address, { recipient, txid: submitted.txid });
         if (identity.current === address) {
           setPublication(submitted);
           navigation.navigate('EndorseSuccessScreen', {
