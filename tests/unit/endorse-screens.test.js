@@ -152,3 +152,58 @@ describe('confirming an endorsement', () => {
     expect(await recentEndorsements(ME)).toEqual([]);
   });
 });
+
+describe('no photo, no endorsement', () => {
+  const citizenURL = `https://martianrepublic.org/api/citizen/${ADA}`;
+  const open = async person => {
+    mockNavigation = stack('CivicHome', 'EndorseConfirmationScreen');
+    mockParams = { person };
+    return render(withWallet(<EndorseConfirmationScreen />));
+  };
+  const endorseButton = tree => buttonTitled(tree, 'Review endorsement fee');
+  const shownPhoto = tree => tree.root.findAll(node => node.type === 'Image')[0].props.source;
+
+  it('lets a citizen endorse someone whose photo came with them, without asking again', async () => {
+    const tree = await open(ada());
+    expect(endorseButton(tree).props.disabled).toBe(false);
+    expect(shownPhoto(tree)).toEqual({ uri: PHOTO });
+    expect(text(tree)).not.toContain('has no photo yet');
+    expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  it('asks the Republic for the photo when none came with them, and shows it', async () => {
+    mockGet.mockResolvedValue({ data: { citizen: { avatar_link: PHOTO, public_address: ADA } } });
+    const tree = await open(ada({ avatar_link: null }));
+    expect(mockGet).toHaveBeenCalledWith(citizenURL, expect.anything());
+    expect(endorseButton(tree).props.disabled).toBe(false);
+    expect(shownPhoto(tree)).toEqual({ uri: PHOTO });
+  });
+
+  it('refuses when the Republic has no photo either', async () => {
+    mockGet.mockResolvedValue({ data: { citizen: { avatar_link: '', public_address: ADA } } });
+    const tree = await open(ada({ avatar_link: null }));
+    expect(endorseButton(tree).props.disabled).toBe(true);
+    expect(text(tree)).toContain('This applicant has no photo yet. Citizens can only endorse someone whose photo they have checked.');
+  });
+
+  it('refuses when the photo cannot be checked', async () => {
+    mockGet.mockRejectedValue(new Error('offline'));
+    const tree = await open(ada({}));
+    expect(endorseButton(tree).props.disabled).toBe(true);
+    expect(text(tree)).toContain('This applicant has no photo yet.');
+    await act(async () => endorseButton(tree).props.onPress());
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it('applies to the citizens list, which opens the same screen', async () => {
+    mockGet.mockResolvedValue({ data: { citizen: { avatar_link: null } } });
+    // As screen/citizen/citizenScreen.js passes a member of the general public.
+    const tree = await open({
+      address: ADA,
+      created_at: '2026-11-01',
+      user: { fullname: 'Ada Vance', citizen: { avatar_link: null }, profile: { citizen: null } },
+    });
+    expect(endorseButton(tree).props.disabled).toBe(true);
+    expect(text(tree)).toContain('This applicant has no photo yet.');
+  });
+});

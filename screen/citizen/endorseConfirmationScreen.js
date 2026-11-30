@@ -16,6 +16,24 @@ import { CivicBack, CivicBrand, CivicButton, civicColors, civicStyles } from '..
 
 const MARSConnection = require('../../blue_modules/MARSConnection');
 
+const ADDRESS = /^M[1-9A-HJ-NP-Za-km-z]{25,34}$/;
+const photoLink = link => (typeof link === 'string' && link.trim() ? link.trim() : null);
+export const NO_PHOTO = 'This applicant has no photo yet. Citizens can only endorse someone whose photo they have checked.';
+
+// The applicant's photo: the one that came with them, or else the one the
+// Republic has on record now. Null when there is none, or it cannot be checked.
+export async function applicantPhoto(person, recipient, get = axios.get) {
+  const known = photoLink((person?.user?.citizen || person?.citizen)?.avatar_link);
+  if (known) return known;
+  if (!ADDRESS.test(recipient || '')) return null;
+  try {
+    const response = await get(`https://martianrepublic.org/api/citizen/${encodeURIComponent(recipient)}`, { timeout: 8000 });
+    return photoLink(response?.data?.citizen?.avatar_link);
+  } catch (_) {
+    return null;
+  }
+}
+
 export default function EndorseConfirmationScreen() {
   const navigation = useNavigation();
   const { params } = useRoute();
@@ -30,12 +48,26 @@ export default function EndorseConfirmationScreen() {
   const [busy, setBusy] = useState(false);
   const [publication, setPublication] = useState(null);
   const [imageFailed, setImageFailed] = useState(false);
+  // No photo, no endorsement: { recipient, link } once checked, link null without a photo.
+  const [photo, setPhoto] = useState({});
   const profile = person?.user?.citizen || person?.citizen;
   const name = person?.user?.fullname || profile?.displayname || 'Fellow Martian';
   // A recipient-specific encrypted draft keeps independent endorsements apart.
   const draftKey = civicAddress => `${civicAddress}.endorsement.${recipient}`;
   const readDraft = civicAddress => readCitizenshipDraft(draftKey(civicAddress));
   const saveDraft = (civicAddress, changes) => saveCitizenshipDraft(draftKey(civicAddress), changes);
+
+  useEffect(() => {
+    let active = true;
+    applicantPhoto(person, recipient).then(link => {
+      if (active) setPhoto({ recipient, link });
+    });
+    return () => {
+      active = false;
+    };
+  }, [person, recipient]);
+  const photoChecked = photo.recipient === recipient;
+  const hasPhoto = photoChecked && !!photo.link;
 
   useEffect(() => {
     let active = true;
@@ -55,7 +87,7 @@ export default function EndorseConfirmationScreen() {
   }, [address, recipient]);
 
   const run = async submit => {
-    if (lock.current || !wallet) return;
+    if (lock.current || !wallet || !hasPhoto) return;
     lock.current = true;
     setBusy(true);
     try {
@@ -122,7 +154,7 @@ export default function EndorseConfirmationScreen() {
         <Text style={civicStyles.title}>Stand behind a fellow Martian.</Text>
         <View style={styles.person}>
           <Image
-            source={!imageFailed && profile?.avatar_link ? { uri: profile.avatar_link } : require('../../img/genericprofile.png')}
+            source={!imageFailed && hasPhoto ? { uri: photo.link } : require('../../img/genericprofile.png')}
             onError={() => setImageFailed(true)}
             style={styles.avatar}
           />
@@ -149,6 +181,11 @@ export default function EndorseConfirmationScreen() {
             </Text>
           </View>
         )}
+        {photoChecked && !hasPhoto && publication?.status !== 'submitted' && (
+          <Text style={styles.warning} testID="EndorseNoPhoto">
+            {NO_PHOTO}
+          </Text>
+        )}
         {publication?.status === 'submitted' ? (
           <CivicButton
             title="View submission"
@@ -161,7 +198,7 @@ export default function EndorseConfirmationScreen() {
           />
         ) : (
           <CivicButton
-            disabled={busy || !wallet || !recipient}
+            disabled={busy || !wallet || !recipient || !hasPhoto}
             title={
               busy
                 ? 'Please wait…'
@@ -199,6 +236,7 @@ const styles = StyleSheet.create({
     fontSize: 21,
   },
   address: { color: civicColors.muted, fontSize: 12, lineHeight: 18 },
+  warning: { color: civicColors.warn, fontSize: 16, lineHeight: 24 },
   receipt: {
     backgroundColor: civicColors.panel,
     padding: 20,
