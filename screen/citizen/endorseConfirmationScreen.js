@@ -1,6 +1,7 @@
 import { marsAlert } from '../../components/MarsDialog';
 import React, { useContext, useEffect, useRef, useState } from 'react';
-import { Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Icon } from 'react-native-elements';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import axios from 'axios';
@@ -11,6 +12,7 @@ import { readCitizenshipDraft, saveCitizenshipDraft } from '../../blue_modules/c
 import { endorsementRecipient, prepareEndorsement } from '../../blue_modules/civic-endorsement';
 import { publishCitizenshipTransaction } from '../../blue_modules/citizenship-publication';
 import { rememberEndorsement } from '../../blue_modules/recent-endorsements';
+import { SEND_BACK_REASONS, sendBackApplication } from '../../blue_modules/application-status';
 import NetworkTransactionFees from '../../models/networkTransactionFees';
 import { CivicBack, CivicBrand, CivicButton, civicColors, civicStyles } from '../../components/CivicUi';
 
@@ -50,6 +52,9 @@ export default function EndorseConfirmationScreen() {
   const [imageFailed, setImageFailed] = useState(false);
   // No photo, no endorsement: { recipient, link } once checked, link null without a photo.
   const [photo, setPhoto] = useState({});
+  // The part this citizen sent back from here, if any: { recipient, part }.
+  const [sentBack, setSentBack] = useState({});
+  const [sendingBack, setSendingBack] = useState(false);
   const profile = person?.user?.citizen || person?.citizen;
   const name = person?.user?.fullname || profile?.displayname || 'Fellow Martian';
   // A recipient-specific encrypted draft keeps independent endorsements apart.
@@ -67,7 +72,47 @@ export default function EndorseConfirmationScreen() {
     };
   }, [person, recipient]);
   const photoChecked = photo.recipient === recipient;
-  const hasPhoto = photoChecked && !!photo.link;
+  const sentBackPart = sentBack.recipient === recipient ? sentBack.part : null;
+  // A photo just sent back is no longer there to check.
+  const hasPhoto = photoChecked && !!photo.link && sentBackPart !== 'photo';
+
+  // "Send back application": which part is wrong, a short confirmation, then the Republic.
+  const sendBack = async part => {
+    if (lock.current) return;
+    lock.current = true;
+    setSendingBack(true);
+    try {
+      const token = await getCivicToken();
+      const status = await sendBackApplication({ token, post: axios.post, applicant: recipient, part });
+      setSentBack({ recipient, part });
+      marsAlert(
+        'Application sent back',
+        status === 'already_sent_back'
+          ? `${name}'s ${part} was already sent back. They have been asked to update it.`
+          : `${name} will be asked to update their ${part} and publish the application again. Thank you for checking.`,
+        [{ text: 'Done', onPress: () => navigation.goBack() }],
+      );
+    } catch (error) {
+      marsAlert('Application not sent back', error.message || 'Check your connection and try again.');
+    } finally {
+      lock.current = false;
+      setSendingBack(false);
+    }
+  };
+  const confirmSendBack = ({ part, reason }) =>
+    marsAlert(
+      `Send back ${name}'s application?`,
+      `${reason}.\n\nTheir ${part} is cleared so they can add a new one, and a public note is posted in the forum.`,
+      [
+        { text: 'Send back', style: 'destructive', onPress: () => sendBack(part) },
+        { text: 'Cancel', style: 'cancel' },
+      ],
+    );
+  const askSendBack = () =>
+    marsAlert('What needs to be redone?', `${name} will be told why and asked to fix it.`, [
+      ...SEND_BACK_REASONS.map(choice => ({ text: choice.reason, onPress: () => confirmSendBack(choice) })),
+      { text: 'Cancel', style: 'cancel' },
+    ]);
 
   useEffect(() => {
     let active = true;
@@ -87,7 +132,7 @@ export default function EndorseConfirmationScreen() {
   }, [address, recipient]);
 
   const run = async submit => {
-    if (lock.current || !wallet || !hasPhoto) return;
+    if (lock.current || !wallet || !hasPhoto || sentBackPart) return;
     lock.current = true;
     setBusy(true);
     try {
@@ -165,6 +210,23 @@ export default function EndorseConfirmationScreen() {
             </Text>
           </View>
         </View>
+        {sentBackPart ? (
+          <Text style={styles.sentBack} testID="EndorseSentBack">
+            You sent back this application. {name} will be asked to update their {sentBackPart}.
+          </Text>
+        ) : wallet && recipient && recipient !== address ? (
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityState={{ disabled: sendingBack || busy }}
+            disabled={sendingBack || busy}
+            onPress={askSendBack}
+            style={styles.sendBack}
+            testID="SendBackApplication"
+          >
+            <Icon name="corner-up-left" type="feather" size={16} color={civicColors.muted} />
+            <Text style={styles.sendBackText}>{sendingBack ? 'Sending back…' : 'Send back application'}</Text>
+          </TouchableOpacity>
+        ) : null}
         <Text style={civicStyles.body}>
           Endorse someone whose identity you have reviewed. Your civic address and this endorsement will be public.
         </Text>
@@ -181,7 +243,7 @@ export default function EndorseConfirmationScreen() {
             </Text>
           </View>
         )}
-        {photoChecked && !hasPhoto && publication?.status !== 'submitted' && (
+        {photoChecked && !hasPhoto && !sentBackPart && publication?.status !== 'submitted' && (
           <Text style={styles.warning} testID="EndorseNoPhoto">
             {NO_PHOTO}
           </Text>
@@ -198,7 +260,7 @@ export default function EndorseConfirmationScreen() {
           />
         ) : (
           <CivicButton
-            disabled={busy || !wallet || !recipient || !hasPhoto}
+            disabled={busy || sendingBack || !wallet || !recipient || !hasPhoto || !!sentBackPart}
             title={
               busy
                 ? 'Please wait…'
@@ -237,6 +299,9 @@ const styles = StyleSheet.create({
   },
   address: { color: civicColors.muted, fontSize: 12, lineHeight: 18 },
   warning: { color: civicColors.warn, fontSize: 16, lineHeight: 24 },
+  sendBack: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 8, paddingVertical: 6, marginTop: -8 },
+  sendBackText: { color: civicColors.muted, fontSize: 15 },
+  sentBack: { color: civicColors.muted, fontSize: 15, lineHeight: 22, marginTop: -8 },
   receipt: {
     backgroundColor: civicColors.panel,
     padding: 20,

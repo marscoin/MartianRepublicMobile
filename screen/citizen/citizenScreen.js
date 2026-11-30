@@ -16,6 +16,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CheckBox } from 'react-native-elements';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { SentBackCard, useApplicationSentBack } from '../workspace/ApplicationSentBack';
 
 const windowWidth = Dimensions.get('window').width;
 const windowHeight = Dimensions.get('window').height;
@@ -28,6 +29,8 @@ const CitizenScreen = () => {
     const publicPageRef = useRef(1);
     const applicantPageRef = useRef(1);
     const [userData, setUserData] = useState('');
+    // An applicant whose application a citizen sent back is told why, above their status.
+    const sentBack = useApplicationSentBack({ skip: !userData || userData.profile?.citizen === 1 });
     const initialState = {
         filterCitizen: true,
         filterPublic: false,
@@ -320,6 +323,15 @@ const CitizenScreen = () => {
                                 <Text style={styles.serviceActionText}>{termsRequired ? 'REVIEW TERMS' : 'TRY AGAIN'}</Text>
                             </TouchableOpacity>
                         )}
+                    </View>
+                )}
+
+                {sentBack && (
+                    <View style={styles.sentBackCard}>
+                        <SentBackCard
+                            sentBack={sentBack}
+                            onUpdate={({ part, reason }) => navigation.navigate('JoinGeneralPublicApplicationScreen', { sentBack: { part, reason } })}
+                        />
                     </View>
                 )}
 
@@ -711,6 +723,7 @@ const CitizenScreen = () => {
 };
 
 const styles = StyleSheet.create({
+  sentBackCard: { marginTop: 30, marginHorizontal: 16 },
   serviceCard: { marginHorizontal: 20, marginTop: 24, padding: 20, backgroundColor: '#141416', borderWidth: 1, borderColor: '#34302D', borderRadius: 16 },
   serviceEyebrow: { fontFamily: 'ChakraPetch-Bold', color: '#FF924D', fontSize: 11, letterSpacing: 2, marginBottom: 10 },
   serviceTitle: { fontFamily: 'ChakraPetch-SemiBold', color: '#F6F3F0', fontSize: 21, marginBottom: 8 },

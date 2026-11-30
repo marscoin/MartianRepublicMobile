@@ -87,6 +87,12 @@ jest.mock('../../blue_modules/welcome-grant', () => ({
   claimGrantOffer: (...args) => mockGrant.claimGrantOffer(...args),
   waitForGrant: (...args) => mockGrant.waitForGrant(...args),
 }));
+// Whether a citizen sent the application back (application-sent-back.test.js has the rest).
+const mockApplicationStatus = jest.fn(async () => null);
+jest.mock('../../blue_modules/application-status', () => ({
+  ...jest.requireActual('../../blue_modules/application-status'),
+  fetchApplicationStatus: (...args) => mockApplicationStatus(...args),
+}));
 const mockPublication = { prepare: jest.fn(), publish: jest.fn() };
 jest.mock('../../blue_modules/citizenship-publication', () => ({
   ...jest.requireActual('../../blue_modules/citizenship-publication'),
@@ -306,6 +312,23 @@ describe('The home screen', () => {
     expect(byTestID(tree, 'Journey')).toHaveLength(1);
     expect(byTestID(tree, 'JoinInvite')).toHaveLength(0);
     expect(saved()).toEqual({ walletOnly: {} });
+  });
+
+  it('tells an applicant their application was sent back, above the path, with the way to fix it', async () => {
+    mockApplicationStatus.mockResolvedValueOnce({ part: 'photo', reason: 'Photo is missing or not a real person', at: null });
+    mockWorkspace = { citizenship: { status: 'public_member', terms_accepted: true, endorsements: 0 } };
+    const tree = await home();
+    expect(text(tree)).toContain(
+      'Your application was sent back: Photo is missing or not a real person. Update your photo and publish it again.',
+    );
+    const order = tree.root.findAll(
+      node => ['ApplicationSentBack', 'Journey'].includes(node.props.testID) && typeof node.type === 'string',
+    );
+    expect(order.map(node => node.props.testID)).toEqual(['ApplicationSentBack', 'Journey']);
+    await press(tree, 'UpdateSentBackApplication');
+    expect(mockNav.navigate).toHaveBeenCalledWith('JoinGeneralPublicApplicationScreen', {
+      sentBack: { part: 'photo', reason: 'Photo is missing or not a real person' },
+    });
   });
 
   it('shows the path of someone who has published, whatever they chose before', async () => {

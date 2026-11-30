@@ -207,3 +207,76 @@ describe('no photo, no endorsement', () => {
     expect(text(tree)).toContain('This applicant has no photo yet.');
   });
 });
+
+describe('sending back an application', () => {
+  const open = async (person = ada()) => {
+    mockNavigation = stack('CivicHome', 'EndorseConfirmationScreen');
+    mockParams = { person };
+    return render(withWallet(<EndorseConfirmationScreen />));
+  };
+  // The last dialog's button with this text, pressed.
+  const choose = async label => {
+    const buttons = mockAlert.mock.calls[mockAlert.mock.calls.length - 1][2];
+    await act(async () => buttons.find(button => button.text === label).onPress?.());
+  };
+  const sendBackButton = tree => tree.root.findAll(node => node.props.testID === 'SendBackApplication' && node.props.onPress)[0];
+
+  it('asks which part is wrong, confirms, sends it back, and returns', async () => {
+    mockPost.mockResolvedValue({ data: { status: 'sent_back', part: 'photo' } });
+    const tree = await open();
+    expect(text(tree)).toContain('Send back application');
+    await act(async () => sendBackButton(tree).props.onPress());
+    const [title, , choices] = mockAlert.mock.calls[0];
+    expect(title).toBe('What needs to be redone?');
+    expect(choices.map(choice => choice.text)).toEqual([
+      'Photo is missing or not a real person',
+      'Video is missing or incomplete',
+      'Cancel',
+    ]);
+    await choose('Photo is missing or not a real person');
+    expect(mockAlert.mock.calls[1][0]).toBe("Send back Ada Vance's application?");
+    expect(mockPost).not.toHaveBeenCalled();
+    await choose('Send back');
+    expect(mockPost).toHaveBeenCalledWith(
+      'https://martianrepublic.org/api/applications/reject',
+      { applicant: ADA, reason: 'photo' },
+      expect.objectContaining({ headers: { Authorization: 'Bearer session-token' } }),
+    );
+    expect(mockAlert.mock.calls[2][0]).toBe('Application sent back');
+    expect(mockAlert.mock.calls.flat().join(' ')).not.toMatch(/reject/i);
+    // Nothing left to endorse here: the photo is gone.
+    expect(text(tree)).toContain('You sent back this application. Ada Vance will be asked to update their photo.');
+    expect(buttonTitled(tree, 'Review endorsement fee').props.disabled).toBe(true);
+    await choose('Done');
+    expect(mockNavigation.goBack).toHaveBeenCalled();
+  });
+
+  it('sends nothing on Cancel', async () => {
+    const tree = await open();
+    await act(async () => sendBackButton(tree).props.onPress());
+    await choose('Video is missing or incomplete');
+    await choose('Cancel');
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(buttonTitled(tree, 'Review endorsement fee').props.disabled).toBe(false);
+  });
+
+  it("shows the Republic's answer when it refuses, and keeps the endorsement open", async () => {
+    mockPost.mockRejectedValue(
+      Object.assign(new Error('Request failed'), {
+        response: { status: 403, data: { error: 'Only citizens can send back an application.' } },
+      }),
+    );
+    const tree = await open();
+    await act(async () => sendBackButton(tree).props.onPress());
+    await choose('Video is missing or incomplete');
+    await choose('Send back');
+    expect(mockAlert).toHaveBeenLastCalledWith('Application not sent back', 'Only citizens can send back an application.');
+    expect(sendBackButton(tree)).toBeTruthy();
+    expect(buttonTitled(tree, 'Review endorsement fee').props.disabled).toBe(false);
+  });
+
+  it("is not offered for one's own application", async () => {
+    const tree = await open({ address: ME, user: { fullname: 'Me', citizen: { avatar_link: PHOTO } } });
+    expect(sendBackButton(tree)).toBeUndefined();
+  });
+});

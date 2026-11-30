@@ -15,6 +15,7 @@ import MarsFrame from '../../components/MarsFrame';
 import StatusStrip from '../../components/StatusStrip';
 import Journey, { JoinInvite } from '../onboarding/Journey';
 import RepublicTodo from './RepublicTodo';
+import ApplicationSentBack from './ApplicationSentBack';
 import {
   OrganizationCard,
   ResourceStatus,
@@ -238,6 +239,8 @@ export default function CivicHome() {
             onAvatarError={() => setImageFailed(true)}
             onPress={openID}
           />
+          {/* A citizen sent the application back: say why and lead to the part to change. */}
+          <ApplicationSentBack skip={status === 'citizen'} />
           {preferenceKnown && card.mode === 'path' && (
             <Journey
               steps={path}
