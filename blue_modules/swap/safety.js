@@ -8,7 +8,21 @@ export const BTC_TIMELOCK_BLOCKS = 24;
 // seller's refund must never open before the buyer's Bitcoin refund has.
 // Longer is always safe for the buyer; other wallets accept it as is.
 export const MAKER_MARS_TIMELOCK_BLOCKS = 480;
-export const MARS_MIN_CONFIRMATIONS = 2;
+// Marscoin confirmations the buyer waits for before paying Bitcoin, by the size
+// of the swap: the more Marscoin, the more a rewritten chain would be worth to
+// a seller. Bounds are inclusive and in whole MARS. Electrum-Mars uses the same
+// table; change both together.
+export const MARS_CONFIRMATION_TABLE = [
+  { upToMars: 1000, confirmations: 2 },
+  { upToMars: 10000, confirmations: 6 },
+  { upToMars: Infinity, confirmations: 12 },
+];
+const ZUBRINS_PER_MARS = 100000000;
+// An amount that is not a number gets the strictest row.
+export function marsConfirmationsFor(marsAmount) {
+  const row = MARS_CONFIRMATION_TABLE.find(item => marsAmount <= item.upToMars * ZUBRINS_PER_MARS);
+  return (row || MARS_CONFIRMATION_TABLE[MARS_CONFIRMATION_TABLE.length - 1]).confirmations;
+}
 export const MARS_BLOCK_SECONDS = 123;
 export const BTC_BLOCK_SECONDS = 600;
 // Pessimistic drift: Marscoin blocks arriving faster, Bitcoin blocks slower.

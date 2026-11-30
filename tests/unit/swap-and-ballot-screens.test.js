@@ -255,6 +255,14 @@ describe('Swap screens', () => {
     expect(output.includes('Cancel swap')).toBe([SwapState.ACCEPTING, SwapState.WAITING_MARS, SwapState.READY_TO_PAY].includes(state));
   });
 
+  it('says how many Marscoin confirmations the pay button waits for', async () => {
+    mockParams = { swapId: 's1' };
+    mockSwaps = [swap(SwapState.WAITING_MARS)];
+    expect(text(await render(SwapDetail))).toContain('lock has 2 confirmations');
+    mockSwaps = [swap(SwapState.WAITING_MARS, { marsAmount: 20000 * 100000000 })];
+    expect(text(await render(SwapDetail))).toContain('lock has 12 confirmations');
+  });
+
   it('stops offering the payment and its address once fewer than sixteen Bitcoin blocks remain', async () => {
     const { esplora } = require('../../blue_modules/swap');
     mockParams = { swapId: 's1' };

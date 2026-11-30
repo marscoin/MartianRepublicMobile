@@ -4,8 +4,10 @@ import { createBtcWallet, isBitcoinAddress } from '../../blue_modules/swap/btc-w
 import { coinsToAtomic, createMarsSwapChain } from '../../blue_modules/swap/mars-chain';
 import {
   btcFeeProblem,
+  MARS_CONFIRMATION_TABLE,
   MIN_BTC_PAY_BLOCKS,
   btcWindowProblem,
+  marsConfirmationsFor,
   normalizeOffer,
   rankOffers,
   refundGapSeconds,
@@ -48,6 +50,24 @@ describe('Swap timelock safety', () => {
   it('refuses an offer that has aged past the one-hour refund gap', () => {
     expect(refundOrderProblem({ ...fresh, marsHeight: 1128 })).toBeNull();
     expect(refundOrderProblem({ ...fresh, marsHeight: 1129 })).toMatch(/too close/);
+  });
+
+  it('asks for more Marscoin confirmations as swaps get bigger', () => {
+    const MARS = 100000000;
+    expect(MARS_CONFIRMATION_TABLE).toEqual([
+      { upToMars: 1000, confirmations: 2 },
+      { upToMars: 10000, confirmations: 6 },
+      { upToMars: Infinity, confirmations: 12 },
+    ]);
+    expect(marsConfirmationsFor(70.5 * MARS)).toBe(2);
+    expect(marsConfirmationsFor(1000 * MARS)).toBe(2);
+    expect(marsConfirmationsFor(1000 * MARS + 1)).toBe(6);
+    expect(marsConfirmationsFor(10000 * MARS)).toBe(6);
+    expect(marsConfirmationsFor(10000 * MARS + 1)).toBe(12);
+    expect(marsConfirmationsFor(1000000 * MARS)).toBe(12);
+    // Anything unreadable is treated as the largest swap.
+    expect(marsConfirmationsFor(undefined)).toBe(12);
+    expect(marsConfirmationsFor(NaN)).toBe(12);
   });
 
   it('lets a payment start only with sixteen Bitcoin blocks left, and only from known heights', () => {

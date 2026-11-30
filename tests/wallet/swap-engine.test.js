@@ -437,6 +437,42 @@ describe('Atomic swap engine (Bitcoin to Marscoin)', () => {
     expect(swap.btcRefunds).toHaveLength(0);
   });
 
+  it.each([
+    [5000, 6],
+    [10000, 6],
+    [10001, 12],
+  ])('waits for more Marscoin confirmations on a bigger swap: %i MARS needs %i', async (mars, required) => {
+    const w = world();
+    const swap = await w.start({ marsAmount: mars * 100000000 });
+    w.makerLocksMars(swap);
+    w.state.marsHeight += 1; // two confirmations, enough only for a small swap
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.WAITING_MARS);
+    expect(swap.error).toContain(`2 of ${required}`);
+    w.state.marsHeight += required - 3;
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.WAITING_MARS);
+    expect(swap.error).toContain(`${required - 1} of ${required}`);
+    w.state.marsHeight += 1;
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.READY_TO_PAY);
+  });
+
+  it('re-checks the larger confirmation count with the second node before paying', async () => {
+    const w = world();
+    const swap = await w.start({ marsAmount: 5000 * 100000000 });
+    w.makerLocksMars(swap);
+    w.state.marsHeight += 5;
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.READY_TO_PAY);
+    w.fundWallet(50000);
+    // The second node now reports the lock with fewer confirmations (a reorganisation, say).
+    const explorerOutput = w.chain.explorerOutput;
+    w.chain.explorerOutput = async (...args) => ({ ...(await explorerOutput(...args)), confirmations: 5 });
+    await expect(w.engine.pay(swap, w.wallet)).rejects.toThrow('could not be confirmed just now');
+    expect(w.state.btcBroadcasts).toHaveLength(0);
+  });
+
   it('does not accept a Marscoin lock that is too small, unconfirmed, or unknown to the second node', async () => {
     const w = world();
     const swap = await w.start();

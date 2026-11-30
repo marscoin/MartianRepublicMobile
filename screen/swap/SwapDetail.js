@@ -6,7 +6,13 @@ import { celebrate } from '../../blue_modules/app-review';
 import { advanceSwaps, esplora, getSwapServices, swapChain, useSwaps } from '../../blue_modules/swap';
 import { SwapState, isSwapFinished } from '../../blue_modules/swap/engine';
 import { describeSwap, formatBtc, formatMars, formatSats, payWindowOpen, timeUntil, swapSubsteps } from '../../blue_modules/swap/present';
-import { BTC_BLOCK_SECONDS, MARS_BLOCK_SECONDS, MARS_SPEND_FEE, MIN_BTC_PAY_BLOCKS } from '../../blue_modules/swap/safety';
+import {
+  BTC_BLOCK_SECONDS,
+  MARS_BLOCK_SECONDS,
+  MARS_SPEND_FEE,
+  MIN_BTC_PAY_BLOCKS,
+  marsConfirmationsFor,
+} from '../../blue_modules/swap/safety';
 import { CivicButton } from '../../components/CivicUi';
 import QRCodeComponent from '../../components/QRCodeComponent';
 import { SectionHeading, SmallAction, WorkspaceNotice, WorkspaceScreen, styles } from '../workspace/WorkspaceUi';
@@ -154,8 +160,8 @@ export default function SwapDetail() {
         <>
           <CivicButton title={`Pay ${formatSats(swap.btcAmount)} · waiting for the lock`} disabled onPress={() => {}} testID="PayWaiting" />
           <Text style={styles.caption}>
-            This button unlocks as soon as the Marscoin lock has two confirmations. Marscoin blocks usually take a couple of minutes,
-            sometimes much longer. You do not need to keep this screen open.
+            This button unlocks as soon as the Marscoin lock has {marsConfirmationsFor(swap.marsAmount)} confirmations: larger swaps wait
+            for more. Marscoin blocks usually take a couple of minutes, sometimes much longer. You do not need to keep this screen open.
           </Text>
         </>
       ) : null}

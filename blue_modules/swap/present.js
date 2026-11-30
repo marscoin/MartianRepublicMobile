@@ -1,7 +1,7 @@
 // Wording for swap amounts and progress, kept apart from the screens so it can
 // be checked without rendering anything.
 import { SwapState } from './engine';
-import { btcWindowProblem } from './safety';
+import { btcWindowProblem, marsConfirmationsFor } from './safety';
 
 const group = digits => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
@@ -35,13 +35,15 @@ function parts(swap) {
   switch (swap.state) {
     case SwapState.ACCEPTING:
       return [['Reserving the offer with the swap relay', false]];
-    case SwapState.WAITING_MARS:
+    case SwapState.WAITING_MARS: {
+      const required = marsConfirmationsFor(swap.marsAmount);
       return [
         ['Seller locks the Marscoin for you', lock.seen],
         ['First confirmation on the Marscoin chain', lock.confirmations >= 1],
-        ['Second confirmation', lock.confirmations >= 2],
+        [required === 2 ? 'Second confirmation' : `${required} confirmations for a swap this size`, lock.confirmations >= required],
         ['Checked against a second, independent node', false],
       ];
+    }
     case SwapState.READY_TO_PAY:
       return [
         ['Marscoin lock verified', true],
