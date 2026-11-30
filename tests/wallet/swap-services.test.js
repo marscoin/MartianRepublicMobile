@@ -4,6 +4,7 @@ import { createBtcWallet, isBitcoinAddress } from '../../blue_modules/swap/btc-w
 import { coinsToAtomic, createMarsSwapChain } from '../../blue_modules/swap/mars-chain';
 import {
   btcFeeProblem,
+  MIN_BTC_PAY_BLOCKS,
   btcWindowProblem,
   normalizeOffer,
   rankOffers,
@@ -49,9 +50,13 @@ describe('Swap timelock safety', () => {
     expect(refundOrderProblem({ ...fresh, marsHeight: 1129 })).toMatch(/too close/);
   });
 
-  it('requires two hours of Bitcoin window and known heights', () => {
-    expect(btcWindowProblem({ btcHeight: 512, btcLocktime: 524 })).toBeNull();
-    expect(btcWindowProblem({ btcHeight: 513, btcLocktime: 524 })).toMatch(/Too little time/);
+  it('lets a payment start only with sixteen Bitcoin blocks left, and only from known heights', () => {
+    // The seller collects only with twelve blocks to spare and refuses
+    // acceptances with fewer than sixteen: a later payment would just unwind.
+    expect(MIN_BTC_PAY_BLOCKS).toBe(16);
+    expect(btcWindowProblem({ btcHeight: 508, btcLocktime: 524 })).toBeNull();
+    expect(btcWindowProblem({ btcHeight: 509, btcLocktime: 524 })).toMatch(/Too little time/);
+    expect(btcWindowProblem({ btcHeight: 512, btcLocktime: 524 })).toMatch(/Too little time/);
     expect(btcWindowProblem({ btcHeight: undefined, btcLocktime: 524 })).toMatch(/unavailable/);
     expect(refundOrderProblem({ ...fresh, marsHeight: 0 })).toMatch(/unavailable/);
   });

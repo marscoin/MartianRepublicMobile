@@ -5,8 +5,8 @@ import { useRoute } from '@react-navigation/native';
 import { celebrate } from '../../blue_modules/app-review';
 import { advanceSwaps, esplora, getSwapServices, swapChain, useSwaps } from '../../blue_modules/swap';
 import { SwapState, isSwapFinished } from '../../blue_modules/swap/engine';
-import { describeSwap, formatBtc, formatMars, formatSats, timeUntil, swapSubsteps } from '../../blue_modules/swap/present';
-import { BTC_BLOCK_SECONDS, MARS_BLOCK_SECONDS, MARS_SPEND_FEE } from '../../blue_modules/swap/safety';
+import { describeSwap, formatBtc, formatMars, formatSats, payWindowOpen, timeUntil, swapSubsteps } from '../../blue_modules/swap/present';
+import { BTC_BLOCK_SECONDS, MARS_BLOCK_SECONDS, MARS_SPEND_FEE, MIN_BTC_PAY_BLOCKS } from '../../blue_modules/swap/safety';
 import { CivicButton } from '../../components/CivicUi';
 import QRCodeComponent from '../../components/QRCodeComponent';
 import { SectionHeading, SmallAction, WorkspaceNotice, WorkspaceScreen, styles } from '../workspace/WorkspaceUi';
@@ -119,6 +119,11 @@ export default function SwapDetail() {
   // Refunds are signed ahead of time for the watchtower; only one that was needed belongs on the receipt.
   const refunding = swap.state === SwapState.REFUNDING || swap.state === SwapState.REFUNDED;
   const payUri = `bitcoin:${swap.btcHtlcAddress}?amount=${(swap.btcAmount / 100000000).toFixed(8)}`;
+  // Too close to the refund time, a payment would only unwind. The contract
+  // address is shown only while paying is known to be safe; the in-app payment
+  // checks the heights itself, so it is offered until they are known.
+  const payClosed = !!heights && !payWindowOpen(swap, heights.btc);
+  const canPay = view.canPay && !payClosed;
 
   return (
     <WorkspaceScreen title={view.title} eyebrow="MARTIAN REPUBLIC / EXCHANGE" refreshing={refreshing} onRefresh={refresh}>
@@ -154,19 +159,27 @@ export default function SwapDetail() {
           </Text>
         </>
       ) : null}
-      {view.canPay ? (
+      {view.canPay && payClosed ? (
+        <WorkspaceNotice error>
+          The time to pay safely has run out. Do not send Bitcoin to this swap: a payment now could not complete and would only come back
+          after the time lock.
+        </WorkspaceNotice>
+      ) : null}
+      {canPay ? (
         <>
           <CivicButton
             title={busy === 'pay' ? 'Sending…' : `Pay ${formatSats(swap.btcAmount)} from this wallet`}
             disabled={!!busy}
             onPress={pay}
           />
-          <SmallAction
-            title={external ? 'Hide outside-wallet payment' : 'Pay from another Bitcoin wallet'}
-            icon="external-link"
-            onPress={() => setExternal(!external)}
-          />
-          {external ? (
+          {heights ? (
+            <SmallAction
+              title={external ? 'Hide outside-wallet payment' : 'Pay from another Bitcoin wallet'}
+              icon="external-link"
+              onPress={() => setExternal(!external)}
+            />
+          ) : null}
+          {external && heights ? (
             <View style={styles.card}>
               <Text style={styles.secondaryText}>
                 Send exactly {formatBtc(swap.btcAmount)} in a single payment. A different amount cannot complete the swap and would only
@@ -186,7 +199,7 @@ export default function SwapDetail() {
         <View style={styles.card}>
           <Text style={styles.caption}>TIME LOCKS</Text>
           {swap.state === SwapState.READY_TO_PAY || swap.state === SwapState.WAITING_MARS ? (
-            <Row label="Pay within" value={timeUntil(btcBlocksLeft - 12, BTC_BLOCK_SECONDS)} />
+            <Row label="Pay within" value={timeUntil(btcBlocksLeft - MIN_BTC_PAY_BLOCKS, BTC_BLOCK_SECONDS)} />
           ) : null}
           {waitingOnMaker ? <Row label="Bitcoin returns if unclaimed" value={timeUntil(btcBlocksLeft, BTC_BLOCK_SECONDS)} /> : null}
           {swap.state === SwapState.CLAIMING ? (

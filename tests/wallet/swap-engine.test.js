@@ -500,6 +500,25 @@ describe('Atomic swap engine (Bitcoin to Marscoin)', () => {
     expect(w.state.btcBroadcasts).toHaveLength(0);
   });
 
+  it('refuses to start paying with fewer than sixteen Bitcoin blocks left', async () => {
+    const w = world();
+    const swap = await toReadyToPay(w);
+    w.fundWallet(50000);
+    w.state.btcHeight = swap.btcLocktime - 15;
+    await expect(w.engine.pay(swap, w.wallet)).rejects.toThrow('Too little time');
+    expect(w.state.btcBroadcasts).toHaveLength(0);
+    // A pass then ends the swap before anything is paid.
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.FAILED);
+
+    const ok = world();
+    const other = await toReadyToPay(ok);
+    ok.fundWallet(50000);
+    ok.state.btcHeight = other.btcLocktime - 16;
+    await ok.engine.pay(other, ok.wallet);
+    expect(other.state).toBe(SwapState.BTC_SENT);
+  });
+
   it('refuses to pay once the safe window has closed or the lock has gone', async () => {
     const w = world();
     const swap = await toReadyToPay(w);

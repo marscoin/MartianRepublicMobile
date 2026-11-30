@@ -255,6 +255,25 @@ describe('Swap screens', () => {
     expect(output.includes('Cancel swap')).toBe([SwapState.ACCEPTING, SwapState.WAITING_MARS, SwapState.READY_TO_PAY].includes(state));
   });
 
+  it('stops offering the payment and its address once fewer than sixteen Bitcoin blocks remain', async () => {
+    const { esplora } = require('../../blue_modules/swap');
+    mockParams = { swapId: 's1' };
+    mockSwaps = [swap(SwapState.READY_TO_PAY)]; // refund opens at block 975030
+    esplora.tipHeight.mockResolvedValueOnce(975014);
+    let tree = await render(SwapDetail);
+    expect(text(tree)).toContain('from this wallet');
+    await act(async () => tree.root.findAll(node => node.props.title === 'Pay from another Bitcoin wallet')[0].props.onPress());
+    expect(text(tree)).toContain('bc1qvacw248n8qjszvjkxm27ctt4eq5aqamdvagvh7grjjcp978rugzqaf0g7k');
+
+    esplora.tipHeight.mockResolvedValueOnce(975015);
+    tree = await render(SwapDetail);
+    const output = text(tree);
+    expect(output).not.toContain('from this wallet');
+    expect(tree.root.findAll(node => node.props.title === 'Pay from another Bitcoin wallet')).toHaveLength(0);
+    expect(output).not.toContain('bc1qvacw248n8qjszvjkxm27ctt4eq5aqamdvagvh7grjjcp978rugzqaf0g7k');
+    expect(output).toContain('The time to pay safely has run out');
+  });
+
   it('shows the network fee, pays only after confirmation, and explains a shortfall', async () => {
     mockParams = { swapId: 's1' };
     mockSwaps = [swap(SwapState.READY_TO_PAY)];

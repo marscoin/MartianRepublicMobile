@@ -19,7 +19,12 @@ export const BTC_BLOCK_SECONDS = 600;
 const MARS_FAST = 0.5;
 const BTC_SLOW = 1.25;
 export const MIN_REFUND_GAP_SECONDS = 3600;
-export const MIN_BTC_WINDOW_SECONDS = 7200;
+// The buyer may start paying only while at least this many Bitcoin blocks
+// remain before the buyer's refund opens. The seller collects only with
+// MAKER_CLAIM_MARGIN_BLOCKS to spare and refuses acceptances with fewer than
+// sixteen left, and a payment needs time to confirm: one sent later would
+// simply unwind, and the buyer would wait hours for the refund.
+export const MIN_BTC_PAY_BLOCKS = 16;
 // Fixed by the protocol: both clients deduct it from the Marscoin contract.
 export const MARS_SPEND_FEE = 100000;
 // Virtual size of a one-input contract spend, rounded up.
@@ -53,7 +58,7 @@ export function refundOrderProblem(heights) {
 
 export function btcWindowProblem({ btcHeight, btcLocktime }) {
   if (!height(btcHeight) || !height(btcLocktime)) return 'The current Bitcoin block height is unavailable.';
-  if ((btcLocktime - btcHeight) * BTC_BLOCK_SECONDS < MIN_BTC_WINDOW_SECONDS) {
+  if (btcLocktime - btcHeight < MIN_BTC_PAY_BLOCKS) {
     return 'Too little time is left to pay Bitcoin safely.';
   }
   return null;

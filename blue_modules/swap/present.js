@@ -1,6 +1,7 @@
 // Wording for swap amounts and progress, kept apart from the screens so it can
 // be checked without rendering anything.
 import { SwapState } from './engine';
+import { btcWindowProblem } from './safety';
 
 const group = digits => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
@@ -147,6 +148,10 @@ export function describeSwap(swap) {
       return { ...base, step: 0, tone: 'ended', title: 'Swap ended', body: swap.error || 'This swap ended before any payment.' };
   }
 }
+
+// Whether a payment may still be started: only while enough Bitcoin blocks
+// remain before the buyer's refund opens. Unknown heights count as closed.
+export const payWindowOpen = (swap, btcHeight) => !btcWindowProblem({ btcHeight, btcLocktime: swap.btcLocktime });
 
 // "about 3 h 40 min" until a block height, from an average block time.
 export function timeUntil(blocks, secondsPerBlock) {
