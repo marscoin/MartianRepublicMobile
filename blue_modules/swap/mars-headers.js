@@ -6,9 +6,11 @@
 // simply invent the block that contains a swap's Marscoin lock; it would have
 // to mine it.
 //
-// This is not a full light client. Difficulty adjustment is not re-derived, so
-// a floor on the claimed difficulty stands in for it: far below the chain's
-// real difficulty, but high enough that every forged block costs real mining.
+// This is not a full light client. Difficulty adjustment is not re-derived;
+// instead the blocks confirming a swap must together carry work in line with
+// what the real chain does (see MIN_WORK_PER_CONFIRMATION), every single block
+// must carry at least a little, and the server must be on the chain through a
+// block hard-coded below.
 import * as bitcoin from 'bitcoinjs-lib';
 
 const scrypt = require('scryptsy');
@@ -16,8 +18,33 @@ const scrypt = require('scryptsy');
 const AUXPOW_FLAG = 0x100;
 export const MARS_CHAIN_ID = 0x029c;
 const MERGED_MINING_MAGIC = Buffer.from('fabe6d6d', 'hex');
-// The network ran at a difficulty of roughly 70,000 to 130,000 in late 2026.
-export const MIN_DIFFICULTY = 8000;
+
+// A block of the real chain, checked on 2026-11-30 against explore.marscoin.org
+// (/api/block-index), electrum.marscoin.org and electrum2.marscoin.org, which all
+// agreed. A server whose chain has another block at this height is not on the
+// Marscoin chain, and no swap lock can sit at or below it. Move it forward now
+// and then; a release more than a few months old still works.
+export const MARS_CHECKPOINT = {
+  height: 3612000,
+  hash: '83de429cf6cb66b952b46105c257cb10a99fd2d9ab4d4ccb2648d757ddeca07d',
+};
+
+// Difficulty on the real chain, read from every block between 3,590,000 and
+// 3,612,858 (2026-10-29 to 2026-11-30): median 97,000, a quarter of blocks below
+// 59,600, one in ten below 38,000, 174 below 8,000, and the lowest 4,970.
+// Mining on Marscoin comes and goes, so single blocks far below the median are
+// normal; the old floor of 8,000 refused real chains now and then.
+//
+// No block may claim less than this. Kept below the lowest real block, so a
+// genuine chain is not refused; on its own it is not what makes forging
+// expensive.
+export const MIN_DIFFICULTY = 4000;
+// What does: the blocks from the one holding a swap's lock up to the tip must
+// together carry at least this much difficulty for every confirmation the swap
+// requires. That is the work of the real chain at a quiet time, so a forger has
+// to out-mine the real network for as many blocks as the swap waits for. When
+// real difficulty is low, the swap simply waits for more blocks.
+export const MIN_WORK_PER_CONFIRMATION = 40000;
 // Target of difficulty 1 (compact 0x1d00ffff), the scale nodes report difficulty on.
 const DIFFICULTY_ONE = BigInt('0x00000000ffff0000000000000000000000000000000000000000000000000000');
 
@@ -151,13 +178,27 @@ export function assertHeaderWork(header, minDifficulty = MIN_DIFFICULTY) {
   if (big(scryptHash(parent)) > target) throw new Error('The block lacks proof of work.');
 }
 
+// The block hash as explorers show it. Only the first 80 bytes are hashed, so
+// this is cheap and does not check any work.
+export const headerId = hex => {
+  const raw = Buffer.from(hex, 'hex');
+  if (raw.length < 80) throw new Error('Invalid block header.');
+  return reversedHex(bitcoin.crypto.hash256(raw.slice(0, 80)));
+};
+
 // Verifies consecutive headers: each has valid work and builds on the one
-// before. Returns the parsed headers.
+// before. Returns the parsed headers, each with its block hash (`id`) and the
+// difficulty it was mined at.
 export function verifyHeaderChain(headersHex, minDifficulty = MIN_DIFFICULTY) {
   const headers = headersHex.map(parseHeader);
   headers.forEach((header, index) => {
     assertHeaderWork(header, minDifficulty);
     if (index > 0 && !header.previous.equals(headers[index - 1].hash)) throw new Error('The blocks do not form a chain.');
+    header.id = reversedHex(header.hash);
+    header.difficulty = targetDifficulty(bitsToTarget(header.bits));
   });
   return headers;
 }
+
+// Total difficulty of a run of verified headers.
+export const chainWork = headers => headers.reduce((sum, header) => sum + header.difficulty, 0);

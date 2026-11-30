@@ -417,6 +417,17 @@ describe('Marscoin swap relay and chain', () => {
     await expect(chain.explorerOutput(txid, 4)).rejects.toThrow('unexpected');
   });
 
+  it('reads the second node’s block hash at a height and rejects anything else', async () => {
+    const hash = 'ab'.repeat(32);
+    const reply = body => jest.fn(async () => ({ ok: true, json: async () => body }));
+    let fetch = reply({ blockHash: hash });
+    expect(await createMarsSwapChain({ request: jest.fn(), fetch }).explorerBlockHash(3612000)).toBe(hash);
+    expect(fetch.mock.calls[0][0]).toBe('https://explore.marscoin.org/api/block-index/3612000');
+    fetch = reply({ blockHash: 'not a hash' });
+    await expect(createMarsSwapChain({ request: jest.fn(), fetch }).explorerBlockHash(3612000)).rejects.toThrow('unexpected block');
+    await expect(createMarsSwapChain({ request: jest.fn(), fetch }).explorerBlockHash(-1)).rejects.toThrow('Invalid block height');
+  });
+
   it('agrees a Marscoin height only when the relay and the second node are close, taking the higher', async () => {
     const chainAt = (relay, node) =>
       createMarsSwapChain({

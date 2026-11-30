@@ -207,7 +207,7 @@ export default function SwapHome() {
 
 const HOW =
   '1. You reserve an offer. The seller locks the Marscoin on the Marscoin chain so that only you can collect it, using a secret only the seller knows.\n\n' +
-  '2. This app verifies that lock with two independent Marscoin nodes.\n\n' +
+  '2. This app checks that lock itself: every block from the one holding it up to the newest must carry real mining work, and a second Marscoin node must show the same. Bigger swaps wait for more blocks.\n\n' +
   '3. You lock Bitcoin so that only the seller can collect it, and only by revealing that same secret.\n\n' +
   '4. When the seller collects the Bitcoin, the secret appears on the Bitcoin chain and this app uses it to collect your Marscoin.\n\n' +
   'If the seller never collects, your Bitcoin unlocks back to you after about four hours. The only cost beyond the offer price is network fees.';

@@ -41,7 +41,7 @@ function parts(swap) {
         ['Seller locks the Marscoin for you', lock.seen],
         ['First confirmation on the Marscoin chain', lock.confirmations >= 1],
         [required === 2 ? 'Second confirmation' : `${required} confirmations for a swap this size`, lock.confirmations >= required],
-        ['Checked against a second, independent node', false],
+        ['Checked against the mined blocks and a second node', false],
       ];
     }
     case SwapState.READY_TO_PAY:

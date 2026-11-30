@@ -28,7 +28,7 @@ import {
   outputsPaying,
   spendsOutpoint,
 } from './htlc';
-import { verifyHeaderChain } from './mars-headers';
+import { MARS_CHECKPOINT, MIN_WORK_PER_CONFIRMATION, chainWork, headerId, verifyHeaderChain } from './mars-headers';
 import {
   BTC_SPEND_VBYTES,
   BTC_TIMELOCK_BLOCKS,
@@ -67,6 +67,9 @@ const WATCH_INTERVAL_SECONDS = 600;
 const REFUND_BUMP = 1.5;
 // Fee levels of the refunds given to the watchtower, as multiples of the going rate.
 const WATCH_FEE_STEPS = [1, 2, 4];
+// A lock is checked block by block up to the tip. A swap's whole payment
+// window is a few hundred Marscoin blocks at most; a deeper lock is not this swap's.
+const MAX_LOCK_HEADERS = 500;
 
 const buffer = value => Buffer.from(value, 'hex');
 const UNCLAIMED_MESSAGE = 'The Marscoin could not be claimed before its deadline. Contact the Republic with this swap record.';
@@ -80,7 +83,17 @@ export function swapContracts(swap) {
   return { hash160, mars, btc, marsOutput: htlcOutputScript(mars), btcOutput: htlcOutputScript(btc) };
 }
 
-export function createSwapEngine({ chain, btc, store, swapKey, now, randomId, wallet = null, verifyHeaders = verifyHeaderChain }) {
+export function createSwapEngine({
+  chain,
+  btc,
+  store,
+  swapKey,
+  now,
+  randomId,
+  wallet = null,
+  verifyHeaders = verifyHeaderChain,
+  checkpoint = MARS_CHECKPOINT,
+}) {
   const seconds = () => Math.floor(now() / 1000);
 
   async function save(swap, patch) {
@@ -200,12 +213,63 @@ export function createSwapEngine({ chain, btc, store, swapKey, now, randomId, wa
     );
   }
 
+  // Whether the relay and the second node both have the hard-coded checkpoint
+  // block: true, false, or null when either could not be asked.
+  let checkpointConfirmed = false;
+  async function onCheckpointChain() {
+    if (checkpointConfirmed) return true;
+    try {
+      const [relay, node] = await Promise.all([chain.header(checkpoint.height).then(headerId), chain.explorerBlockHash(checkpoint.height)]);
+      checkpointConfirmed = relay === checkpoint.hash && node === checkpoint.hash;
+      return checkpointConfirmed;
+    } catch {
+      return null;
+    }
+  }
+
+  // The blocks from the one holding a lock up to the relay's tip, or why they
+  // cannot be accepted yet. Each must carry real proof of work and build on
+  // the one before, so a server cannot invent them; together they must carry
+  // the work of the real chain for as many confirmations as the swap needs; and
+  // the last must be the block the second node has at that height, so the run
+  // really ends at the tip rather than on a side branch.
+  async function confirmingChain(lockHeight, required) {
+    const onChain = await onCheckpointChain();
+    if (onChain === false) return { waiting: 'The swap relay is not on the Marscoin chain. The lock cannot be verified.' };
+    if (onChain === null) return { waiting: 'The Marscoin lock could not be verified yet.' };
+    const tip = await chain.tipHeight();
+    const count = tip - lockHeight + 1;
+    if (count < required) return { waiting: `Marscoin lock seen. Waiting for confirmation (${Math.max(count, 0)} of ${required}).` };
+    if (count > MAX_LOCK_HEADERS) return { waiting: 'The Marscoin lock is too old to verify.' };
+    const hexes = [];
+    for (let height = lockHeight; height <= tip; height++) hexes.push(await chain.header(height));
+    let headers;
+    try {
+      headers = verifyHeaders(hexes);
+    } catch {
+      return { waiting: 'The Marscoin lock could not be verified yet.' };
+    }
+    if (chainWork(headers) < required * MIN_WORK_PER_CONFIRMATION) {
+      return {
+        waiting: 'Marscoin lock confirmed, but mining on the Marscoin network is light right now. Waiting for a few more blocks.',
+      };
+    }
+    let tipId = null;
+    try {
+      tipId = await chain.explorerBlockHash(tip);
+    } catch {
+      /* The second node has not reached this block yet, or is unreachable. */
+    }
+    if (tipId !== headers[headers.length - 1].id) return { waiting: 'Waiting for a second Marscoin node to confirm the lock.' };
+    return { headers };
+  }
+
   // Returns the funding outpoint once every check passes, otherwise a short
   // reason. Nothing from the relay is trusted: the contract address is rebuilt
   // locally, the transaction is parsed locally and must hash to its ID, its
-  // inclusion is checked with a merkle branch against proof-of-work-verified
-  // headers, and a separate full node must
-  // show the same output with enough confirmations.
+  // inclusion is checked with a merkle branch against the first of a run of
+  // proof-of-work-verified headers that reaches the tip (confirmingChain), and
+  // a separate full node must show the same output with enough confirmations.
   async function verifyMarsLock(swap, contracts, marsHeight) {
     const candidates = (await chain.unspent(contracts.marsOutput)).filter(utxo => utxo.value >= swap.marsAmount);
     if (!candidates.length) return { waiting: 'Waiting for the seller to lock Marscoin.', lock: { seen: false, confirmations: 0 } };
@@ -221,20 +285,18 @@ export function createSwapEngine({ chain, btc, store, swapKey, now, randomId, wa
         if (confirmations > lock.confirmations) lock = { seen: true, confirmations };
         continue;
       }
+      // No lock for a swap made today can sit at or below the checkpoint.
+      if (utxo.height <= checkpoint.height) continue;
       const hex = await chain.transactionHex(utxo.txid);
       const output = outputsPaying(hex, contracts.marsOutput).find(out => out.txid === utxo.txid && out.vout === utxo.vout);
       if (!output || output.value !== utxo.value) continue;
-      // The block holding the lock, and the blocks confirming it, must carry
-      // real proof of work and build on one another. A server cannot invent
-      // them; it would have to mine them.
-      const hexes = [];
-      for (let height = utxo.height; height < utxo.height + required; height++) hexes.push(await chain.header(height));
-      let headers;
-      try {
-        headers = verifyHeaders(hexes);
-      } catch {
+      const confirming = await confirmingChain(utxo.height, required);
+      if (confirming.waiting) {
+        waiting = confirming.waiting;
+        lock = { seen: true, confirmations: required };
         continue;
       }
+      const { headers } = confirming;
       const proof = await chain.merkle(utxo.txid, utxo.height);
       if (merkleRoot(utxo.txid, proof.branch, proof.position) !== headers[0].merkleRoot) continue;
       const funding = { txid: utxo.txid, vout: utxo.vout, value: output.value, height: utxo.height };

@@ -1,6 +1,7 @@
 import * as bitcoin from 'bitcoinjs-lib';
 import { createSwapEngine, SwapState, swapContracts } from '../../blue_modules/swap/engine';
 import { BTC_NETWORK, MARS_NETWORK, extractPreimage, headerMerkleRoot, htlcOutputScript } from '../../blue_modules/swap/htlc';
+import { headerId } from '../../blue_modules/swap/mars-headers';
 import { createBtcWallet } from '../../blue_modules/swap/btc-wallet';
 
 // A simulated pair of chains, relay and maker. All keys are synthetic.
@@ -38,6 +39,10 @@ function world({ secret = preimage } = {}) {
     watches: [],
     swallowMarsBroadcasts: false,
     saved: [],
+    // Difficulty every simulated Marscoin block claims, and blocks the second
+    // node reports differently from the relay (height -> hash).
+    difficulty: 100000,
+    explorerBlocks: new Map(),
   };
   const records = new Map();
   const store = {
@@ -59,6 +64,15 @@ function world({ secret = preimage } = {}) {
     [...state.mars.txs.values()].some(tx =>
       tx.ins.some(input => input.index === vout && Buffer.from(input.hash).reverse().toString('hex') === txid),
     );
+
+  // Simulated headers: the height in the version field (so every block has its
+  // own hash) and, for a block holding a transaction, that txid as merkle root.
+  const marsHeader = height => {
+    const txid = ([...state.mars.heights.entries()].find(([, h]) => h === height) || ['00'.repeat(32)])[0];
+    const version = Buffer.alloc(4);
+    version.writeUInt32LE(height);
+    return Buffer.concat([version, Buffer.alloc(32), Buffer.from(txid, 'hex').reverse(), Buffer.alloc(12)]).toString('hex');
+  };
 
   const chain = {
     watchtowerAvailable: async () => state.watchtower,
@@ -94,9 +108,10 @@ function world({ secret = preimage } = {}) {
     transactionHex: async txid => state.mars.txs.get(txid).toHex(),
     // A single-transaction block: the merkle root is the txid itself.
     merkle: async () => ({ branch: [], position: 0 }),
-    header: async height => {
-      const txid = ([...state.mars.heights.entries()].find(([, h]) => h === height) || ['00'.repeat(32)])[0];
-      return Buffer.concat([Buffer.alloc(36), Buffer.from(txid, 'hex').reverse(), Buffer.alloc(12)]).toString('hex');
+    header: async height => marsHeader(height),
+    explorerBlockHash: async height => {
+      if (height > state.marsHeight + state.explorerHeightOffset) throw new Error('The Marscoin explorer could not answer.');
+      return state.explorerBlocks.get(height) || headerId(marsHeader(height));
     },
     broadcast: jest.fn(async hex => {
       const tx = bitcoin.Transaction.fromHex(hex);
@@ -204,7 +219,11 @@ function world({ secret = preimage } = {}) {
   let ids = 0;
   const wallet = createBtcWallet({ seed, esplora: btc });
   // The simulated chain has no mining; proof of work is covered by mars-headers.test.js.
-  const verifyHeaders = jest.fn(hexes => hexes.map(hex => ({ merkleRoot: headerMerkleRoot(hex) })));
+  const verifyHeaders = jest.fn(hexes =>
+    hexes.map(hex => ({ merkleRoot: headerMerkleRoot(hex), id: headerId(hex), difficulty: state.difficulty })),
+  );
+  // A block well below the simulated heights, which both services report.
+  const checkpoint = { height: 3598000, hash: headerId(marsHeader(3598000)) };
   const engine = createSwapEngine({
     chain,
     btc,
@@ -212,6 +231,7 @@ function world({ secret = preimage } = {}) {
     swapKey,
     wallet,
     verifyHeaders,
+    checkpoint,
     now: () => state.time,
     randomId: () => `swap-${++ids}`,
   });
@@ -524,6 +544,77 @@ describe('Atomic swap engine (Bitcoin to Marscoin)', () => {
     expect(swap.state).toBe(SwapState.WAITING_MARS);
     // The lock block and the block confirming it were both examined.
     expect(w.verifyHeaders.mock.calls[0][0]).toHaveLength(2);
+  });
+
+  describe('the blocks behind a Marscoin lock', () => {
+    it('checks every block from the lock up to the tip, not just the first two', async () => {
+      const w = world();
+      const swap = await w.start();
+      w.makerLocksMars(swap);
+      w.state.marsHeight += 9; // ten confirmations by now
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.READY_TO_PAY);
+      const checked = w.verifyHeaders.mock.calls[w.verifyHeaders.mock.calls.length - 1][0];
+      expect(checked).toHaveLength(10);
+      expect(checked[9]).toBe(await w.chain.header(w.state.marsHeight));
+    });
+
+    it('refuses a run of blocks that does not end at the second node’s block at the tip', async () => {
+      const w = world();
+      const swap = await w.start();
+      w.makerLocksMars(swap);
+      w.state.marsHeight += 1;
+      w.state.explorerBlocks.set(w.state.marsHeight, 'ab'.repeat(32)); // the relay is on a side branch
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.WAITING_MARS);
+      expect(swap.error).toMatch(/second Marscoin node/);
+      w.state.explorerBlocks.clear();
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.READY_TO_PAY);
+    });
+
+    it('waits for more blocks while the confirming blocks carry less work than the real chain', async () => {
+      const w = world();
+      w.state.difficulty = 30000; // a quiet spell, or cheaply mined forgeries
+      const swap = await w.start();
+      w.makerLocksMars(swap);
+      w.state.marsHeight += 1; // two blocks: 60,000 of the 80,000 a small swap needs
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.WAITING_MARS);
+      expect(swap.error).toMatch(/mining on the Marscoin network is light/);
+      w.state.marsHeight += 1; // three: 90,000
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.READY_TO_PAY);
+    });
+
+    it('verifies nothing through services that are not on the chain through the checkpoint', async () => {
+      const w = world();
+      const swap = await w.start();
+      w.makerLocksMars(swap);
+      w.state.marsHeight += 1;
+      const header = w.chain.header;
+      w.chain.header = async height => (height === 3598000 ? '00'.repeat(80) : header(height));
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.WAITING_MARS);
+      expect(swap.error).toMatch(/not on the Marscoin chain/);
+
+      const other = world();
+      const second = await other.start();
+      other.makerLocksMars(second);
+      other.state.marsHeight += 1;
+      other.state.explorerBlocks.set(3598000, 'cd'.repeat(32));
+      await other.engine.advance(second);
+      expect(second.state).toBe(SwapState.WAITING_MARS);
+      expect(second.error).toMatch(/not on the Marscoin chain/);
+    });
+
+    it('ignores a lock in a block at or below the checkpoint', async () => {
+      const w = world();
+      const swap = await w.start();
+      w.makerLocksMars(swap, { height: 3598000 });
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.WAITING_MARS);
+    });
   });
 
   it('fails harmlessly when the seller never locks Marscoin', async () => {
