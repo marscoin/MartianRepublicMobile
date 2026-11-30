@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Text } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import axios from 'axios';
 import { getCivicToken, useCivicSession } from '../../blue_modules/civic-api';
@@ -23,7 +23,10 @@ const ACTIONS = {
 const dueText = dueAt => {
   if (!dueAt) return '';
   const date = new Date(dueAt);
-  return Number.isNaN(date.getTime()) ? '' : `Until ${date.toLocaleString()}`;
+  if (Number.isNaN(date.getTime())) return '';
+  const day = date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return `Until ${day}, ${time}`;
 };
 
 // "Your Republic to-do": what this citizen can act on now, most urgent first.
@@ -59,7 +62,7 @@ export default function RepublicTodo() {
       {items.slice(0, MAX_SHOWN).map(item => {
         const action = ACTIONS[item.kind];
         return (
-          <MarsFrame key={`${item.kind}:${item.ref}`} tab testID={`Todo-${item.kind}`}>
+          <MarsFrame key={`${item.kind}:${item.ref}`} tab style={todo.card} testID={`Todo-${item.kind}`}>
             <Text style={styles.cardTitle}>{item.title}</Text>
             {item.detail ? <Text style={styles.secondaryText}>{item.detail}</Text> : null}
             {item.dueAt ? <Text style={styles.caption}>{dueText(item.dueAt)}</Text> : null}
@@ -70,3 +73,8 @@ export default function RepublicTodo() {
     </>
   );
 }
+
+// The same inner spacing as Home's other cards, clear of the orange tab.
+const todo = StyleSheet.create({
+  card: { padding: 20, gap: 12, marginBottom: 12 },
+});
