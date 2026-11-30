@@ -73,6 +73,22 @@ const MAX_LOCK_HEADERS = 500;
 
 const buffer = value => Buffer.from(value, 'hex');
 const UNCLAIMED_MESSAGE = 'The Marscoin could not be claimed before its deadline. Contact the Republic with this swap record.';
+const sats = value => `${String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} sats`;
+
+// How a swap that ends before payment left the Bitcoin side. A payment of less
+// than the agreed amount (from another wallet, say) cannot complete the swap,
+// but it is in the contract all the same: the app returns it to its Bitcoin
+// wallet once the time lock allows, while it still watches the swap.
+function bitcoinOutcome(swap, fundings) {
+  const stranded = fundings.filter(item => item.visible && !item.spent);
+  if (!stranded.length) return 'No Bitcoin was sent.';
+  const total = stranded.reduce((sum, item) => sum + item.value, 0);
+  return (
+    `${sats(total)} ${stranded.length === 1 ? 'was' : 'were'} paid into this swap’s Bitcoin contract, less than the ` +
+    `${sats(swap.btcAmount)} agreed, so the swap could not go ahead. That Bitcoin is not lost: it comes back to this ` +
+    `app’s Bitcoin wallet after the time lock at Bitcoin block ${swap.btcLocktime}. Open the app after then, within two weeks, to collect it.`
+  );
+}
 
 export function swapContracts(swap) {
   const hash160 = buffer(swap.paymentHash);
@@ -637,13 +653,9 @@ export function createSwapEngine({
         return save(swap, { error: 'Sending your Bitcoin payment to the network.' });
       }
       if (window) {
-        return save(swap, {
-          state: SwapState.FAILED,
-          error:
-            swap.state === SwapState.READY_TO_PAY
-              ? 'The time to pay safely ran out. No Bitcoin was sent.'
-              : 'The seller did not lock Marscoin in time. No Bitcoin was sent.',
-        });
+        const reason =
+          swap.state === SwapState.READY_TO_PAY ? 'The time to pay safely ran out.' : 'The seller did not lock Marscoin in time.';
+        return save(swap, { state: SwapState.FAILED, error: `${reason} ${bitcoinOutcome(swap, contract.fundings)}` });
       }
       if (swap.state === SwapState.WAITING_MARS) {
         let agreed;
@@ -754,7 +766,7 @@ export function createSwapEngine({
     if (!UNPAID.includes(swap.state) || swap.btcPayment) throw new Error('This swap can no longer be cancelled.');
     const contract = await readBtcContract(swap, swapContracts(swap));
     if (contract.fundings.some(item => item.value >= swap.btcAmount)) throw new Error('Bitcoin has already been sent for this swap.');
-    return save(swap, { state: SwapState.FAILED, error: 'Cancelled before payment. No Bitcoin was sent.' });
+    return save(swap, { state: SwapState.FAILED, error: `Cancelled before payment. ${bitcoinOutcome(swap, contract.fundings)}` });
   }
 
   // Advance every swap. One failing swap does not stop the others.

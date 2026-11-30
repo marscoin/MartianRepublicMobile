@@ -255,6 +255,22 @@ describe('Swap screens', () => {
     expect(output.includes('Cancel swap')).toBe([SwapState.ACCEPTING, SwapState.WAITING_MARS, SwapState.READY_TO_PAY].includes(state));
   });
 
+  it('lists Bitcoin that reached the contract on the receipt, even when the swap could not use it', async () => {
+    mockParams = { swapId: 's1' };
+    const txid = 'ef'.repeat(32);
+    mockSwaps = [
+      swap(SwapState.FAILED, {
+        error: 'The time to pay safely ran out. 5,244 sats was paid…',
+        btcFundings: [{ txid, vout: 0, value: 5244 }],
+      }),
+    ];
+    const output = text(await render(SwapDetail));
+    expect(output).toContain('Bitcoin paid into the contract');
+    expect(output).not.toContain('Nothing has been sent yet.');
+    mockSwaps = [swap(SwapState.FAILED, { btcFundings: [] })];
+    expect(text(await render(SwapDetail))).toContain('Nothing has been sent yet.');
+  });
+
   it('says how many Marscoin confirmations the pay button waits for', async () => {
     mockParams = { swapId: 's1' };
     mockSwaps = [swap(SwapState.WAITING_MARS)];

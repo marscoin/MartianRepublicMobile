@@ -232,7 +232,14 @@ export default function SwapDetail() {
         {refunding
           ? swap.btcRefunds.slice(-1).map(refund => <Receipt key={refund.txid} label="Bitcoin refund" value={refund.txid} />)
           : null}
-        {!swap.btcPayment && !swap.marsClaim ? <Text style={styles.secondaryText}>Nothing has been sent yet.</Text> : null}
+        {!swap.btcPayment
+          ? (swap.btcFundings || []).map(funding => (
+              <Receipt key={`${funding.txid}:${funding.vout}`} label="Bitcoin paid into the contract" value={funding.txid} />
+            ))
+          : null}
+        {!swap.btcPayment && !swap.marsClaim && !swap.btcFundings?.length ? (
+          <Text style={styles.secondaryText}>Nothing has been sent yet.</Text>
+        ) : null}
         <Text style={styles.caption}>Started {new Date(swap.createdAt * 1000).toLocaleString()}. Tap a line to copy it.</Text>
       </View>
       <SmallAction

@@ -646,6 +646,44 @@ describe('Atomic swap engine (Bitcoin to Marscoin)', () => {
     expect(other.state).toBe(SwapState.BTC_SENT);
   });
 
+  it('says so when less than the agreed Bitcoin is in the contract, and returns it after the time lock', async () => {
+    const w = world();
+    const swap = await toReadyToPay(w);
+    // Paid from another wallet, 1,000 sats short.
+    const short = txHexPaying(swapContracts(swap).btcOutput, swap.btcAmount - 1000, 4);
+    w.state.btcTxs.set(short.getId(), { tx: short, confirmed: true });
+    w.state.btcHeight = swap.btcLocktime - 15; // the time to pay has run out
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.FAILED);
+    expect(swap.error).not.toMatch(/No Bitcoin was sent/);
+    expect(swap.error).toMatch(/^The time to pay safely ran out\. 5,244 sats was paid into this swap’s Bitcoin contract/);
+    expect(swap.error).toContain('less than the 6,244 sats agreed');
+    expect(swap.error).toContain(`after the time lock at Bitcoin block ${swap.btcLocktime}`);
+
+    // And it does come back.
+    w.state.btcHeight = swap.btcLocktime;
+    await w.engine.tick();
+    const refund = bitcoin.Transaction.fromHex(w.state.btcBroadcasts[w.state.btcBroadcasts.length - 1]);
+    expect(Buffer.from(refund.ins[0].hash).reverse().toString('hex')).toBe(short.getId());
+    expect(bitcoin.address.fromOutputScript(refund.outs[0].script, BTC_NETWORK)).toBe(w.wallet.address(0, 1));
+  });
+
+  it('does not claim nothing was sent when a short payment sits in a cancelled swap', async () => {
+    const w = world();
+    const swap = await w.start();
+    const short = txHexPaying(swapContracts(swap).btcOutput, 3000, 4);
+    w.state.btcTxs.set(short.getId(), { tx: short, confirmed: false });
+    await w.engine.cancel(swap);
+    expect(swap.state).toBe(SwapState.FAILED);
+    expect(swap.error).toMatch(/^Cancelled before payment\. 3,000 sats was paid into this swap’s Bitcoin contract/);
+    expect(swap.error).toContain('comes back');
+
+    const clean = world();
+    const other = await clean.start();
+    await clean.engine.cancel(other);
+    expect(other.error).toBe('Cancelled before payment. No Bitcoin was sent.');
+  });
+
   it('refuses to pay once the safe window has closed or the lock has gone', async () => {
     const w = world();
     const swap = await toReadyToPay(w);
