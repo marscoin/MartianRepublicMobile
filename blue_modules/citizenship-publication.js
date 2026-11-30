@@ -28,9 +28,14 @@ export async function prepareCitizenshipPublication({ wallet, form, feeRate, pin
 
 // Both applications and endorsements require a persisted, reviewed transaction.
 // Each caller supplies a separate draft store so one record cannot replace another.
-export async function prepareCivicPublication({ wallet, data, prefix, feeRate, pin, readDraft, saveDraft }) {
-  if (!wallet?.civic) throw new Error('Restore your civic wallet before publishing.');
-  if (!['GP_', 'ED_'].includes(prefix)) throw new Error('Unsupported civic record.');
+// A move request (MV_) is the one record sent from a wallet that is not yet
+// the civic wallet: the new wallet it names, which also pays its fee.
+const CIVIC_PREFIXES = ['GP_', 'ED_'];
+const NEW_WALLET_PREFIXES = ['MV_'];
+
+export async function prepareCivicPublication({ wallet, data, prefix, feeRate, pin, readDraft, saveDraft, fromNewWallet = false }) {
+  if (!fromNewWallet && !wallet?.civic) throw new Error('Restore your civic wallet before publishing.');
+  if (!(fromNewWallet ? NEW_WALLET_PREFIXES : CIVIC_PREFIXES).includes(prefix)) throw new Error('Unsupported civic record.');
   if (!Number.isFinite(feeRate) || feeRate <= 0) throw new Error('Unable to determine the network fee. Try again.');
   const address = wallet._getExternalAddressByIndex(0);
   const fingerprint = sha256(JSON.stringify(data)).toString();
@@ -83,8 +88,8 @@ export async function prepareCivicPublication({ wallet, data, prefix, feeRate, p
   return publication;
 }
 
-export async function publishCitizenshipTransaction({ wallet, publication, saveDraft, findTransaction }) {
-  if (!wallet?.civic) throw new Error('Restore your civic wallet before publishing.');
+export async function publishCitizenshipTransaction({ wallet, publication, saveDraft, findTransaction, fromNewWallet = false }) {
+  if (!fromNewWallet && !wallet?.civic) throw new Error('Restore your civic wallet before publishing.');
   const address = wallet._getExternalAddressByIndex(0);
   if (publication.address && publication.address !== address) throw new Error('This record belongs to another civic identity.');
   if (bitcoin.Transaction.fromHex(publication.txHex).getId() !== publication.txid) throw new Error('The saved transaction is invalid.');

@@ -8,17 +8,11 @@ import { feeAmountText } from '../../blue_modules/mars-fee-text';
 import { isOlderFundsWallet } from '../../blue_modules/older-funds';
 import { olderFundsNetwork, sweepFeeRate, yieldToScreen } from '../../blue_modules/older-funds-flow';
 import { backupQuiz, ordinal } from '../../blue_modules/onboarding';
-import { getCivicToken } from '../../blue_modules/civic-api';
-import {
-  MOVED_LABEL,
-  buildCivicMoveRequest,
-  buildCoinMove,
-  civicAddressOf,
-  civicMoveStatus,
-  planCoinMoves,
-  requestCivicMove,
-  switchCivicWallet,
-} from '../../blue_modules/wallet-move';
+import { getCivicSession, getCivicToken } from '../../blue_modules/civic-api';
+import { readCitizenshipDraft, saveCitizenshipDraft } from '../../blue_modules/citizenship-draft';
+import { publishCitizenshipTransaction } from '../../blue_modules/citizenship-publication';
+import { fetchMoveRequest, prepareMoveRequest } from '../../blue_modules/civic-move-records';
+import { MOVED_LABEL, buildCoinMove, civicAddressOf, planCoinMoves, switchCivicWallet } from '../../blue_modules/wallet-move';
 import { formatMars } from '../../blue_modules/swap/present';
 import usePrivacy from '../../hooks/usePrivacy';
 import { CivicButton, civicColors } from '../../components/CivicUi';
@@ -26,11 +20,13 @@ import { Copyable, Row } from '../swap/SwapUi';
 import { SectionHeading, WorkspaceNotice, WorkspaceScreen, styles } from '../workspace/WorkspaceUi';
 import { MarsElectrumWallet } from './mars-wallet';
 
-// A move in progress survives the app closing: which wallets, and where the
-// Republic's confirmation stands. Nothing secret is kept here.
+const MARSConnection = require('../../blue_modules/MARSConnection');
+
+// A move in progress survives the app closing: which wallets, and which
+// on-chain request is waiting for approval. Nothing secret is kept here.
 const PENDING_KEY = 'walletMove.pending';
 const NEW_LABEL = 'NEW WALLET';
-const POLL_MS = 6000;
+const POLL_MS = 30000;
 
 const readPending = async () => {
   try {
@@ -52,9 +48,13 @@ export default function MoveWallet() {
   const oldWallet = (wallets || []).find(item => item.getID() === walletID) || null;
   const [pending, setPending] = useState(undefined);
   const newWallet = pending?.toWalletID ? (wallets || []).find(item => item.getID() === pending.toWalletID) || null : null;
-  const isCivic = !!oldWallet?.civic;
+  // A wallet that was civic before a switch on this phone still carries the
+  // identity history the move records on-chain.
+  const isCivic = !!(oldWallet?.civic || oldWallet?.movedFromCivic);
+  const others = (wallets || []).filter(item => item !== oldWallet && isOlderFundsWallet(item));
+  const [choosing, setChoosing] = useState(false);
 
-  const [step, setStep] = useState('intro'); // intro, words, check, coins, identity, waiting, done
+  const [step, setStep] = useState('intro'); // intro, words, check, coins, identity, approvals, done
   const [error, setError] = useState('');
   const [working, setWorking] = useState('');
   const busy = useRef(false);
@@ -156,49 +156,85 @@ export default function MoveWallet() {
   };
 
   // ------------------------------------------------------- the identity
-  const askRepublic = () =>
-    guard('Asking the Republic…', async () => {
+  // The request is a chain record, MV_<cid>, sent from the new wallet, which
+  // pays its fee. Citizens approve it from their own wallets; the Republic's
+  // tracker applies it after the challenge window (docs/CIVIC_MOVE_SPEC.md).
+  const draftKey = address => `${address}.civic-move`;
+  const readDraft = address => readCitizenshipDraft(draftKey(address));
+  const saveDraft = (address, changes) => saveCitizenshipDraft(draftKey(address), changes);
+  const [feeReady, setFeeReady] = useState(null);
+
+  const checkFee = () =>
+    guard('Checking the new wallet…', async () => {
       try {
-        const token = await getCivicToken();
-        const request = buildCivicMoveRequest({ oldWallet, newWallet });
-        const answer = await requestCivicMove({ request, token, post: axios.post });
-        await save({
-          stage: 'waiting',
-          ref: answer.ref,
-          status: answer.status,
-          emailHint: answer.emailHint,
-          newAddress: request.new_address,
-        });
-      } catch (e) {
-        setError(explain(e, 'The request could not be sent. Check your connection and try again.'));
+        await olderFundsNetwork();
+        await newWallet.fetchUtxo();
+        const address = civicAddressOf(newWallet);
+        setFeeReady(newWallet.getUtxo().some(coin => coin.address === address));
+      } catch (_) {
+        setError('The new wallet could not be checked. Check your connection and try again.');
       }
     });
 
-  const check = useCallback(async () => {
-    if (!pending?.ref || busy.current) return;
+  const publishRequest = () =>
+    guard('Publishing your move request…', async () => {
+      try {
+        await olderFundsNetwork();
+        const feeRate = await sweepFeeRate();
+        const publication = await prepareMoveRequest({
+          oldWallet,
+          newWallet,
+          feeRate,
+          readDraft,
+          saveDraft,
+          // Uploads are made with the identity this phone is signed in with.
+          pin: async payload => {
+            const token = await getCivicToken();
+            const response = await axios.post(
+              'https://martianrepublic.org/api/pinjson',
+              { type: 'civic-move', payload: JSON.stringify(payload), address: getCivicSession().address },
+              { headers: { Authorization: `Bearer ${token}` }, timeout: 90000 },
+            );
+            return response.data.Hash;
+          },
+        });
+        const submitted = await publishCitizenshipTransaction({
+          wallet: newWallet,
+          publication,
+          saveDraft,
+          findTransaction: MARSConnection.getTxHex,
+          fromNewWallet: true,
+        });
+        await save({ stage: 'approvals', requestTxid: submitted.txid });
+      } catch (e) {
+        setError(e?.message || 'The request could not be published. Try again.');
+      }
+    });
+
+  const [request, setRequest] = useState(null);
+  const checkRequest = useCallback(async () => {
+    if (!pending?.requestTxid || !oldWallet || !newWallet) return;
     try {
-      const status = await civicMoveStatus({ ref: pending.ref, get: axios.get, newAddress: pending.newAddress });
-      if (status === 'confirmed') {
+      const current = await fetchMoveRequest({ txid: pending.requestTxid, get: axios.get });
+      setRequest(current);
+      if (current?.status === 'applied') {
         switchCivicWallet({ oldWallet, newWallet });
         await saveToDisk();
         await clearPending();
         setPending(null);
         setStep('done');
-      } else if (status !== pending.status) {
-        await save({ status });
       }
-    } catch (e) {
-      if (e?.code === 'MOVE_MISMATCH' || e?.code === 'MOVE_REF') setError(e.message);
+    } catch (_) {
+      // Not listed yet (the block is still coming) or offline: keep waiting.
     }
-  }, [pending, oldWallet, newWallet, save, saveToDisk]);
+  }, [pending?.requestTxid, oldWallet, newWallet, saveToDisk]);
 
   useEffect(() => {
-    if (step !== 'waiting' || !focused || !oldWallet || !newWallet) return undefined;
-    if (!['awaiting_email', 'manual_review'].includes(pending?.status)) return undefined;
-    check();
-    const timer = setInterval(check, POLL_MS);
+    if (step !== 'approvals' || !focused) return undefined;
+    checkRequest();
+    const timer = setInterval(checkRequest, POLL_MS);
     return () => clearInterval(timer);
-  }, [step, focused, pending?.status, check, oldWallet, newWallet]);
+  }, [step, focused, checkRequest]);
 
   const restart = async () => {
     await clearPending();
@@ -245,7 +281,7 @@ export default function MoveWallet() {
         <View style={styles.card} testID="MoveIntro">
           <Text style={styles.secondaryText}>
             Use this when someone else may know this wallet’s twelve words. It makes a new wallet with new words, moves every coin to it
-            {isCivic ? ', and then moves your Republic identity to it after you confirm by email' : ''}.
+            {isCivic ? ', and then moves your Republic identity to it once other citizens approve' : ''}.
           </Text>
           <Row label="Moving from" value={oldWallet.getLabel()} />
           {isOlderFundsWallet(oldWallet) ? (
@@ -255,6 +291,23 @@ export default function MoveWallet() {
             </Text>
           ) : null}
           <CivicButton title="Create the new wallet" icon="plus" disabled={!!working} onPress={createNewWallet} testID="MoveCreate" />
+          {others.length > 0 && !choosing ? (
+            <CivicButton title="Use a wallet already on this phone" secondary onPress={() => setChoosing(true)} testID="MoveChoose" />
+          ) : null}
+          {choosing
+            ? others.map(item => (
+                <TouchableOpacity
+                  key={item.getID()}
+                  accessibilityRole="button"
+                  onPress={() => save({ toWalletID: item.getID(), stage: 'coins', existing: true })}
+                  style={local.option}
+                  testID={`MoveTo-${item.getID()}`}
+                >
+                  <Text style={local.wordText}>{item.getLabel()}</Text>
+                  <Text style={styles.caption}>{civicAddressOf(item)}</Text>
+                </TouchableOpacity>
+              ))
+            : null}
         </View>
       ) : null}
 
@@ -326,41 +379,60 @@ export default function MoveWallet() {
           <SectionHeading title="Move your Republic identity" />
           <View style={styles.card} testID="MoveIdentity">
             <Text style={styles.secondaryText}>
-              The Republic knows you by your old wallet’s address. Both wallets sign a request; the Republic then emails you a link. Your
-              identity moves only after you open it and confirm.
+              Your new wallet publishes a move request on the Marscoin chain, signed by both wallets. Citizens who know you approve it from
+              their own wallets, and after a challenge window of about one sol the Republic follows the chain.
             </Text>
             <Copyable label="New civic address" value={civicAddressOf(newWallet)} />
-            <CivicButton title="Send the request" disabled={!!working} onPress={askRepublic} testID="MoveAsk" />
+            {feeReady === false ? (
+              <Text style={styles.caption}>
+                The new wallet needs a little Marscoin to pay for the request: send about 0.01 MARS to the address above, then check again.
+              </Text>
+            ) : null}
+            {feeReady ? (
+              <CivicButton title="Publish the move request" disabled={!!working} onPress={publishRequest} testID="MovePublish" />
+            ) : (
+              <CivicButton title="Check the new wallet" disabled={!!working} onPress={checkFee} testID="MoveCheckFee" />
+            )}
           </View>
         </>
       ) : null}
 
-      {step === 'waiting' && newWallet ? (
+      {step === 'approvals' && newWallet ? (
         <>
-          <SectionHeading title={pending?.status === 'manual_review' ? 'The Foundation will review it' : 'Check your email'} />
-          <View style={styles.card} testID="MoveWaiting">
-            {pending?.status === 'awaiting_email' ? (
+          <SectionHeading title="Waiting for citizens to approve" />
+          <View style={styles.card} testID="MoveApprovals">
+            {!request ? (
               <Text style={styles.secondaryText}>
-                We emailed {pending.emailHint || 'the address on your Republic account'}. Open the link on any device and tap “Confirm
-                move”. This screen notices by itself. The link works for 48 hours.
-              </Text>
-            ) : pending?.status === 'manual_review' ? (
-              <Text style={styles.secondaryText}>
-                Your account has no email address, so a person at the Marscoin Foundation will check the request and contact you. Your coins
-                are already safe in the new wallet.
-              </Text>
-            ) : pending?.status === 'cancelled' ? (
-              <Text style={styles.secondaryText}>
-                The move was cancelled from the email. Your identity stays where it was. If that was not you, contact the Marscoin
-                Foundation.
+                Your request is on its way into a block. It appears here once the Republic has seen it on the chain.
               </Text>
             ) : (
-              <Text style={styles.secondaryText}>The link expired before it was used. Send a new request.</Text>
+              <>
+                <Row label="Approvals" value={`${request.approvals} of ${request.needed}`} strong />
+                {request.objections > 0 ? <Row label="Objections" value={String(request.objections)} /> : null}
+                {request.windowEndsAt ? <Row label="Window closes" value={new Date(request.windowEndsAt).toLocaleString()} /> : null}
+                {request.status === 'contested' ? (
+                  <Text style={styles.caption}>
+                    Another move request names your identity. Citizens decide between them; contact the citizens who know you.
+                  </Text>
+                ) : null}
+                {['rejected', 'expired'].includes(request.status) ? (
+                  <Text style={styles.caption}>This request did not get enough approvals in time. You can publish a new one.</Text>
+                ) : null}
+              </>
             )}
-            {['cancelled', 'expired'].includes(pending?.status) ? (
-              <CivicButton title="Send a new request" disabled={!!working} onPress={askRepublic} testID="MoveAskAgain" />
+            <Text style={styles.caption}>
+              Ask citizens who know you, by phone or in person, to open Martian Republic and approve your move from their home screen.
+            </Text>
+            <Copyable label="Your request" value={pending?.requestTxid || ''} />
+            {['rejected', 'expired'].includes(request?.status) ? (
+              <CivicButton
+                title="Publish a new request"
+                disabled={!!working}
+                onPress={() => save({ stage: 'identity' })}
+                testID="MoveRetry"
+              />
             ) : (
-              <CivicButton title="Check now" secondary disabled={!!working} onPress={check} testID="MoveCheck" />
+              <CivicButton title="Check now" secondary disabled={!!working} onPress={checkRequest} testID="MoveCheckRequest" />
             )}
           </View>
         </>

@@ -206,6 +206,8 @@ export async function civicMoveStatus({ ref, get, newAddress }) {
 export function switchCivicWallet({ oldWallet, newWallet }) {
   if (civicAddressOf(oldWallet) === civicAddressOf(newWallet)) throw refuse('MOVE_DESTINATION', 'Choose a new wallet to move to.');
   oldWallet.civic = false;
+  // Remembered so the move can still be recorded on-chain from this wallet.
+  oldWallet.movedFromCivic = true;
   oldWallet.setLabel(MOVED_LABEL);
   newWallet.setCivic();
   newWallet.setLabel(CIVIC_LABEL);
