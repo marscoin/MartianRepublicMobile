@@ -4,6 +4,21 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { CivicBrand, CivicButton, civicColors, civicStyles } from '../../components/CivicUi';
 
+// "Done" returns to where the endorsement was opened, Home's to-do or the
+// citizens list, and takes the confirmation and success screens away with it.
+export function leaveEndorsement(navigation) {
+  const state = navigation.getState?.();
+  const routes = state?.routes || [];
+  const index = typeof state?.index === 'number' ? state.index : routes.length - 1;
+  if (routes[index - 1]?.name === 'EndorseConfirmationScreen' && index >= 2 && typeof navigation.pop === 'function') {
+    navigation.pop(2);
+  } else if (navigation.canGoBack?.()) {
+    navigation.goBack();
+  } else {
+    navigation.navigate('CitizenScreen');
+  }
+}
+
 export default function EndorseSuccessScreen() {
   const navigation = useNavigation();
   const { params } = useRoute();
@@ -24,7 +39,7 @@ export default function EndorseSuccessScreen() {
             </Text>
           </View>
         )}
-        <CivicButton title="Back to the community" onPress={() => navigation.navigate('CitizenScreen')} />
+        <CivicButton title="Done" onPress={() => leaveEndorsement(navigation)} testID="EndorseDone" />
       </ScrollView>
     </SafeAreaView>
   );
