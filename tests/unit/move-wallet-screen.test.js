@@ -186,10 +186,9 @@ describe('Move to a new wallet screen', () => {
     await until(tree, 'Waiting for citizens to approve');
 
     const [url, body, config] = mockHttp.post.mock.calls[0];
-    expect(url).toBe('https://martianrepublic.org/api/pinjson');
-    expect(config.headers.Authorization).toBe('Bearer old-session');
-    expect(body.type).toBe('civic-move');
-    expect(body.address).toBe('MsignedInCivicAddressXXXXXXXXXXXXX');
+    expect(url).toBe('https://martianrepublic.org/api/civic/move/pin');
+    // No session: the Republic checks the signatures instead.
+    expect(config.headers).toBeUndefined();
     const data = JSON.parse(body.payload).data;
     expect(data.old).toBe(oldWallet._getExternalAddressByIndex(0));
     expect(data.new).toBe(address);

@@ -8,7 +8,6 @@ import { feeAmountText } from '../../blue_modules/mars-fee-text';
 import { isOlderFundsWallet } from '../../blue_modules/older-funds';
 import { olderFundsNetwork, sweepFeeRate, yieldToScreen } from '../../blue_modules/older-funds-flow';
 import { backupQuiz, ordinal } from '../../blue_modules/onboarding';
-import { getCivicSession, getCivicToken } from '../../blue_modules/civic-api';
 import { readCitizenshipDraft, saveCitizenshipDraft } from '../../blue_modules/citizenship-draft';
 import { publishCitizenshipTransaction } from '../../blue_modules/citizenship-publication';
 import { fetchMoveRequest, prepareMoveRequest } from '../../blue_modules/civic-move-records';
@@ -187,13 +186,13 @@ export default function MoveWallet() {
           feeRate,
           readDraft,
           saveDraft,
-          // Uploads are made with the identity this phone is signed in with.
+          // Pinned without a sign-in: the Republic checks the two signatures
+          // instead, so a victim whose old address is retired can still move.
           pin: async payload => {
-            const token = await getCivicToken();
             const response = await axios.post(
-              'https://martianrepublic.org/api/pinjson',
-              { type: 'civic-move', payload: JSON.stringify(payload), address: getCivicSession().address },
-              { headers: { Authorization: `Bearer ${token}` }, timeout: 90000 },
+              'https://martianrepublic.org/api/civic/move/pin',
+              { payload: JSON.stringify(payload) },
+              { timeout: 90000 },
             );
             return response.data.Hash;
           },
