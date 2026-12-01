@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ScrollView, Dimensions, Image, StyleSheet, View, Text, TouchableOpacity } from 'react-native';
+import { ScrollView, Dimensions, Image, Linking, StyleSheet, View, Text, TouchableOpacity } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { Icon } from 'react-native-elements';
 import axios from 'axios';
@@ -58,7 +58,8 @@ const IndividualCitizenScreen = () => {
     const photo = httpsLink(citizen.avatar_link);
     const video = httpsLink(citizen.liveness_link);
     const fullName = [text(citizen.firstname), text(citizen.lastname)].filter(Boolean).join(' ') || text(person?.user?.fullname);
-    const displayName = text(citizen.displayname);
+    const shownName = text(citizen.displayname);
+    const displayName = shownName && shownName !== fullName ? shownName : null;
     const isCitizen = person?.user?.profile?.citizen === 1 || userData.profile?.isCitizen === 1;
     const activity = Array.isArray(userData.activity) ? userData.activity : [];
     const since = person?.mined || activity.find(item => item?.tag === (isCitizen ? 'CT' : 'GP') && item?.mined)?.mined;
@@ -159,6 +160,11 @@ const IndividualCitizenScreen = () => {
                 }
                 {video &&
                 <>
+                    {/* The in-app player cannot play every format (iOS has no WebM): the browser can. */}
+                    <TouchableOpacity accessibilityRole="button" style={styles.openVideo} onPress={() => Linking.openURL(video).catch(() => {})} testID="ProfileOpenVideo">
+                        <Icon name="external-link" type="feather" size={16} color="#FF7400" />
+                        <Text style={styles.openVideoText}>Open video</Text>
+                    </TouchableOpacity>
                     <Text numberOfLines={1} style={styles.header}>Video link </Text>
                     <TouchableOpacity style={styles.txtCont} onLongPress={() => copyToClipboard(video)}>
                         <Text numberOfLines={3} style={styles.txt}>{video} </Text>
@@ -235,6 +241,20 @@ const styles = StyleSheet.create({
         height: 160,
         alignSelf: 'center',
         marginTop: 20
+    },
+    openVideo: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        alignSelf: 'center',
+        gap: 8,
+        marginTop: 14,
+        paddingVertical: 8,
+        paddingHorizontal: 14,
+    },
+    openVideoText: {
+        color: '#FF7400',
+        fontSize: 16,
+        fontFamily: 'ChakraPetch-Regular',
     },
     noPhoto: {
         backgroundColor: '#2F2D2B',

@@ -97,6 +97,25 @@ it('keeps what came with the person when the Republic cannot be reached', async 
   expect(text(tree)).toContain('3');
 });
 
+it('opens the video in the browser, which plays formats the in-app player cannot', async () => {
+  mockParams = { address: ADA };
+  mockGet.mockResolvedValue({ data: record });
+  const openURL = jest.spyOn(require('react-native').Linking, 'openURL').mockResolvedValue(true);
+  const tree = await render();
+  const open = tree.root.findAll(node => node.props.testID === 'ProfileOpenVideo' && node.props.onPress)[0];
+  await act(async () => open.props.onPress());
+  expect(openURL).toHaveBeenCalledWith(VIDEO);
+  openURL.mockRestore();
+});
+
+it('names someone once when their display name is their name', async () => {
+  mockParams = { person: { address: ADA, user: { fullname: 'ADA' } } };
+  mockGet.mockResolvedValue({ data: record });
+  const tree = await render();
+  const lines = text(tree).split('\n');
+  expect(lines.filter(line => line === 'ADA')).toHaveLength(1);
+});
+
 it('shows a plain placeholder and no video without a photo or video, and never a link that is not https', async () => {
   mockParams = { address: ADA };
   mockGet.mockResolvedValue({ data: { ...record, citizen: { ...record.citizen, avatar_link: '', liveness_link: 'data:text/html,hi' } } });
