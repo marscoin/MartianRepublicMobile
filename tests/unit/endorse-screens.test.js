@@ -280,3 +280,48 @@ describe('sending back an application', () => {
     expect(sendBackButton(tree)).toBeUndefined();
   });
 });
+
+describe("the applicant's full profile", () => {
+  const open = async person => {
+    mockNavigation = stack('CivicHome', 'EndorseConfirmationScreen');
+    mockParams = { person };
+    return render(withWallet(<EndorseConfirmationScreen />));
+  };
+  const images = tree => tree.root.findAll(node => node.type === 'Image');
+
+  it('opens from the applicant card and from "View full profile"', async () => {
+    const tree = await open(ada());
+    expect(text(tree)).toContain('View full profile');
+    await act(async () => pressable(tree, 'EndorseViewProfile').props.onPress());
+    await act(async () => pressable(tree, 'EndorseApplicantCard').props.onPress());
+    expect(mockNavigation.navigate).toHaveBeenCalledTimes(2);
+    expect(mockNavigation.navigate).toHaveBeenNthCalledWith(1, 'IndividualCitizenScreen', {
+      person: expect.objectContaining({ address: ADA }),
+    });
+    expect(mockNavigation.navigate).toHaveBeenNthCalledWith(2, 'IndividualCitizenScreen', {
+      person: expect.objectContaining({ address: ADA }),
+    });
+  });
+
+  it('is not offered without a civic address to look up', async () => {
+    const tree = await open({ user: { fullname: 'Nobody', citizen: { avatar_link: PHOTO } } });
+    expect(pressable(tree, 'EndorseViewProfile')).toBeUndefined();
+    expect(tree.root.findAll(node => node.props.testID === 'EndorseApplicantCard')[0].props.disabled).toBe(true);
+  });
+
+  it('shows a plain placeholder, never a stand-in picture, when there is no photo', async () => {
+    mockGet.mockResolvedValue({ data: { citizen: { avatar_link: '' } } });
+    const tree = await open(ada({ avatar_link: null }));
+    expect(images(tree)).toHaveLength(0);
+    expect(tree.root.findAll(node => node.props.testID === 'EndorseNoPhotoPlaceholder').length).toBeGreaterThan(0);
+    expect(text(tree)).toContain('This applicant has no photo yet.');
+  });
+
+  it('cannot be endorsed when the photo does not load', async () => {
+    const tree = await open(ada());
+    await act(async () => images(tree)[0].props.onError());
+    expect(images(tree)).toHaveLength(0);
+    expect(text(tree)).toContain("This applicant's photo did not load, so it cannot be checked.");
+    expect(buttonTitled(tree, 'Review endorsement fee').props.disabled).toBe(true);
+  });
+});
