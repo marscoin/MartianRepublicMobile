@@ -17,6 +17,9 @@ jest.mock('../../class/wallets/abstract-hd-electrum-wallet', () => ({
 jest.mock('../../blue_modules/MARSConnection', () => ({
   getTxHex: jest.fn(),
   getTransactionsByAddress: jest.fn(),
+  multiGetHistoryByAddress: jest.fn(),
+  multiGetBalanceByAddress: jest.fn(),
+  broadcastV2: jest.fn(),
 }));
 jest.mock('../../class/rng', () => ({
   randomBytes: async size => require('crypto').randomBytes(size),
@@ -187,12 +190,20 @@ describe('Civic restoration', () => {
 });
 
 describe('Marscoin receive and change discovery', () => {
+  beforeEach(() => {
+    MARSConnection.getTransactionsByAddress.mockReset();
+    MARSConnection.multiGetHistoryByAddress.mockReset();
+    MARSConnection.multiGetBalanceByAddress.mockReset();
+    MARSConnection.broadcastV2.mockReset();
+  });
+
   it('skips used change addresses and retains the selected index', async () => {
     const wallet = new MarsElectrumWallet();
     wallet.setSecret(mnemonic);
     MARSConnection.getTransactionsByAddress.mockResolvedValueOnce([{ tx_hash: 'used' }]).mockResolvedValueOnce([]);
     expect(await wallet.getChangeAddressAsync()).toBe(wallet._getInternalAddressByIndex(1));
     expect(wallet.next_free_change_address_index).toBe(1);
+    expect(wallet.getNextFreeChangeAddressIndex()).toBe(2);
   });
   it('does not treat a network failure as an unused change address', async () => {
     const wallet = new MarsElectrumWallet();
@@ -200,6 +211,107 @@ describe('Marscoin receive and change discovery', () => {
     MARSConnection.getTransactionsByAddress.mockRejectedValueOnce(new Error('offline'));
     await expect(wallet.getChangeAddressAsync()).rejects.toThrow();
     expect(wallet.next_free_change_address_index).toBe(0);
+    expect(wallet.getNextFreeChangeAddressIndex()).toBe(0);
+  });
+  it('allocates distinct internal change addresses across consecutive rapid sends before ElectrumX updates', async () => {
+    const wallet = new MarsElectrumWallet();
+    wallet.setSecret(mnemonic);
+    MARSConnection.getTransactionsByAddress.mockResolvedValue([]);
+    const first = await wallet.getChangeAddressAsync();
+    const second = await wallet.getChangeAddressAsync();
+    const third = await wallet.getChangeAddressAsync();
+    expect([first, second, third]).toEqual([
+      wallet._getInternalAddressByIndex(0),
+      wallet._getInternalAddressByIndex(1),
+      wallet._getInternalAddressByIndex(2),
+    ]);
+    expect(new Set([first, second, third]).size).toBe(3);
+  });
+  it('serializes concurrent change address requests so no two sends reuse the same index', async () => {
+    const wallet = new MarsElectrumWallet();
+    wallet.setSecret(mnemonic);
+    MARSConnection.getTransactionsByAddress.mockImplementation(
+      () => new Promise(resolve => setTimeout(() => resolve([]), 5)),
+    );
+    const allocated = await Promise.all([
+      wallet.getChangeAddressAsync(),
+      wallet.getChangeAddressAsync(),
+      wallet.getChangeAddressAsync(),
+    ]);
+    expect(allocated).toEqual([
+      wallet._getInternalAddressByIndex(0),
+      wallet._getInternalAddressByIndex(1),
+      wallet._getInternalAddressByIndex(2),
+    ]);
+  });
+  it('persists the reserved change high-water mark across JSON serialization restarts', async () => {
+    const wallet = new MarsElectrumWallet();
+    wallet.setSecret(mnemonic);
+    MARSConnection.getTransactionsByAddress.mockResolvedValue([]);
+    const first = await wallet.getChangeAddressAsync();
+    expect(first).toBe(wallet._getInternalAddressByIndex(0));
+
+    const restored = Object.assign(new MarsElectrumWallet(), JSON.parse(JSON.stringify(wallet)));
+    const second = await restored.getChangeAddressAsync();
+    expect(second).toBe(wallet._getInternalAddressByIndex(1));
+    expect(second).not.toBe(first);
+  });
+  it('skips locally known internal activity and advances high-water mark on broadcastTx', async () => {
+    const wallet = new MarsElectrumWallet();
+    wallet.setSecret(mnemonic);
+    wallet._txs_by_internal_index[0] = [{ txid: 'local-tx' }];
+    wallet._balances_by_internal_index[1] = { c: 0, u: 5000 };
+    MARSConnection.getTransactionsByAddress.mockResolvedValueOnce([]);
+    const change = await wallet.getChangeAddressAsync();
+    expect(change).toBe(wallet._getInternalAddressByIndex(2));
+    expect(MARSConnection.getTransactionsByAddress).toHaveBeenCalledTimes(1);
+
+    const tx = new bitcoin.Transaction();
+    tx.addInput(Buffer.alloc(32, 7), 0);
+    tx.addOutput(bitcoin.address.toOutputScript(wallet._getInternalAddressByIndex(4), Marscoin.mainnet), 10000);
+    MARSConnection.broadcastV2.mockResolvedValueOnce('a'.repeat(64));
+    expect(await wallet.broadcastTx(tx.toHex())).toBe(true);
+    expect(wallet.next_free_change_address_index).toBe(5);
+    expect(wallet.getNextFreeChangeAddressIndex()).toBe(5);
+  });
+  it('advances external receive addresses past history and fails closed beyond the gap limit', async () => {
+    const wallet = new MarsElectrumWallet();
+    wallet.setSecret(mnemonic);
+    wallet.gap_limit = 2;
+    wallet._txs_by_external_index[0] = [{ txid: 'cached-recv' }];
+    MARSConnection.getTransactionsByAddress.mockResolvedValueOnce([{ tx_hash: 'chain-recv' }]).mockResolvedValueOnce([]);
+    const addr = await wallet.getAddressAsync();
+    expect(addr).toBe(wallet._getExternalAddressByIndex(2));
+    expect(wallet.next_free_address_index).toBe(2);
+    expect(wallet.getAddress()).toBe(addr);
+
+    MARSConnection.getTransactionsByAddress.mockResolvedValue([{ tx_hash: 'used' }]);
+    await expect(wallet.getAddressAsync()).rejects.toThrow(/unused receiving address/i);
+  });
+  it('refreshes cached external _address in _fetchBalance when prior receive addresses have history', async () => {
+    const wallet = new MarsElectrumWallet();
+    wallet.setSecret(mnemonic);
+    wallet.gap_limit = 2;
+    wallet._address = wallet._getExternalAddressByIndex(0);
+    MARSConnection.multiGetHistoryByAddress.mockResolvedValueOnce({
+      [wallet._getExternalAddressByIndex(0)]: [{ tx_hash: 'rx0' }],
+    });
+    MARSConnection.multiGetBalanceByAddress.mockResolvedValueOnce({ addresses: {} });
+    await wallet._fetchBalance();
+    expect(wallet.next_free_address_index).toBe(1);
+    expect(wallet.getAddress()).toBe(wallet._getExternalAddressByIndex(1));
+  });
+  it('includes the Litecoin coin-type 2 recovery warning and avoids stale cached change addresses in send screens', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const en = require('../../loc/en.json');
+    expect(en.pleasebackup.litecoin_warning).toMatch(/Litecoin/i);
+    expect(en.pleasebackup.litecoin_warning).toMatch(/2'/);
+    expect(en.pleasebackup.litecoin_warning).toMatch(/107'/);
+    for (const rel of ['screen/send/details.js', 'screen/send/detailsQuickSend.js']) {
+      const src = fs.readFileSync(path.join(__dirname, '../..', rel), 'utf8');
+      expect(src).not.toMatch(/const getChangeAddressAsync = async \(\) => \{\s*if \(changeAddress\) return changeAddress;/);
+    }
   });
   it('budgets the application record in the signed transaction fee', async () => {
     const wallet = new MarsElectrumWallet();

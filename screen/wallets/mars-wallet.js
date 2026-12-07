@@ -21,6 +21,21 @@ const coinSelectSplit = require("coinselect/split");
 const bitcoin = require("bitcoinjs-lib");
 
 const seedCache = new WeakMap();
+const changeAllocLocks = new WeakMap();
+const externalAllocLocks = new WeakMap();
+
+function serializePerWallet(lockMap, wallet, task) {
+  const previous = lockMap.get(wallet) || Promise.resolve();
+  const current = previous.catch(() => {}).then(task);
+  lockMap.set(wallet, current);
+  const cleanup = () => {
+    if (lockMap.get(wallet) === current) {
+      lockMap.delete(wallet);
+    }
+  };
+  current.then(cleanup, cleanup);
+  return current;
+}
 
 export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
   static NETWORK = "MARS";
@@ -42,6 +57,9 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     // Testing
     this.next_free_address_index = 0;
     this.next_free_change_address_index = 0;
+    // Persisted high-water mark so rapid/concurrent sends and restarts before
+    // ElectrumX indexes an unconfirmed transaction never reuse change index 0.
+    this._reserved_change_address_index = 0;
     this.internal_addresses_cache = {};
     this.external_addresses_cache = {};
     this.gap_limit = 20;
@@ -81,45 +99,83 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     return this.civic ? this._getExternalAddressByIndex(0) : this._address || this._getExternalAddressByIndex(this.next_free_address_index);
   }
 
+  _hasLocalAddressActivity(isInternal, index) {
+    const txsMap = isInternal ? this._txs_by_internal_index : this._txs_by_external_index;
+    const balMap = isInternal ? this._balances_by_internal_index : this._balances_by_external_index;
+    const cachedTxs = txsMap && txsMap[index];
+    if (Array.isArray(cachedTxs) && cachedTxs.length > 0) return true;
+    const cachedBal = balMap && balMap[index];
+    if (cachedBal && ((cachedBal.c || 0) > 0 || (cachedBal.u || 0) > 0)) return true;
+    return false;
+  }
+
+  _markInternalAddressUsed(address) {
+    if (!address) return;
+    const upper = this.getNextFreeChangeAddressIndex() + this.gap_limit;
+    for (let i = 0; i <= upper; i++) {
+      if (this._getInternalAddressByIndex(i) === address) {
+        const nextIndex = i + 1;
+        this.next_free_change_address_index = Math.max(this.next_free_change_address_index || 0, nextIndex);
+        this._reserved_change_address_index = Math.max(this._reserved_change_address_index || 0, nextIndex);
+        return;
+      }
+    }
+  }
+
+  _advanceChangeHighWaterFromTxHex(txhex) {
+    if (typeof txhex !== 'string' || !txhex) return;
+    try {
+      const tx = bitcoin.Transaction.fromHex(txhex);
+      for (const output of tx.outs || []) {
+        try {
+          const address = bitcoin.address.fromOutputScript(output.script, Marscoin.mainnet);
+          this._markInternalAddressUsed(address);
+        } catch (_) {
+          // Non-address outputs (e.g. OP_RETURN) cannot be internal change.
+        }
+      }
+    } catch (_) {
+      // Never mask a successful broadcast result if txhex cannot be decoded.
+    }
+  }
+
   async getAddressAsync() {
     if (this.civic) {
       this._address = this._getExternalAddressByIndex(0);
       return this._address;
     }
-    // looking for free external address
-    let freeAddress = "";
-    let c;
-    for (c = 0; c < this.gap_limit + 1; c++) {
-      if (this.next_free_address_index + c < 0) continue;
-      const address = this._getExternalAddressByIndex(
-        this.next_free_address_index + c
-      );
-      this.external_addresses_cache[this.next_free_address_index + c] = address; // updating cache just for any case
+    return serializePerWallet(externalAllocLocks, this, async () => {
+      const base =
+        Number.isInteger(this.next_free_address_index) && this.next_free_address_index >= 0
+          ? this.next_free_address_index
+          : 0;
+      for (let c = 0; c <= this.gap_limit; c++) {
+        const index = base + c;
+        const address = this._getExternalAddressByIndex(index);
+        this.external_addresses_cache[index] = address;
 
-      let txs = [];
-      try {
-        txs = await MARSConnection.getTransactionsByAddress(address);
-      } catch (Err) {
-        // A failed lookup does not establish that an address is unused.
-        throw new Error('Could not check the receiving address. Please reconnect and try again.');
-      }
-      if (txs.length === 0) {
-        // found free address
-        freeAddress = address;
-        this.next_free_address_index += c; // now points to _this one_
-        break;
-      }
-    }
+        if (this._hasLocalAddressActivity(false, index)) {
+          continue;
+        }
 
-    if (!freeAddress) {
-      // could not find in cycle above, give up
-      freeAddress = this._getExternalAddressByIndex(
-        this.next_free_address_index + c
-      ); // we didnt check this one, maybe its free
-      this.next_free_address_index += c; // now points to this one
-    }
-    this._address = freeAddress;
-    return freeAddress;
+        let txs;
+        try {
+          txs = await MARSConnection.getTransactionsByAddress(address);
+        } catch (Err) {
+          // A failed lookup does not establish that an address is unused.
+          throw new Error('Could not check the receiving address. Please reconnect and try again.');
+        }
+        if (!Array.isArray(txs)) {
+          throw new Error('Could not check the receiving address. Please reconnect and try again.');
+        }
+        if (txs.length === 0) {
+          this.next_free_address_index = index;
+          this._address = address;
+          return address;
+        }
+      }
+      throw new Error('Could not find an unused receiving address. Refresh this wallet and try again.');
+    });
   }
 
   getNextFreeAddressIndex() {
@@ -127,7 +183,13 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
   }
 
   getNextFreeChangeAddressIndex() {
-    return this.next_free_change_address_index;
+    const next = Number.isInteger(this.next_free_change_address_index) && this.next_free_change_address_index >= 0
+      ? this.next_free_change_address_index
+      : 0;
+    const reserved = Number.isInteger(this._reserved_change_address_index) && this._reserved_change_address_index >= 0
+      ? this._reserved_change_address_index
+      : 0;
+    return Math.max(next, reserved);
   }
 
   getNetwork() {
@@ -192,6 +254,7 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     this._address_to_wif_cache = {};
     this.next_free_address_index = 0;
     this.next_free_change_address_index = 0;
+    this._reserved_change_address_index = 0;
     this._utxo = [];
     this._balances_by_external_index = {};
     this._balances_by_internal_index = {};
@@ -266,14 +329,14 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
         return this.internal_addresses_cache[index]; // cache hit
     }
 
-    if (node === 0 && !this._node0) {
+    if (node === 0 && (!this._node0 || typeof this._node0.derive !== 'function')) {
       const xpub = this.getXpub();
       // console.log('HDNode!!!',HDNode)
       const hdNode = bip32Instance.fromBase58(xpub, Marscoin.mainnet);
       this._node0 = hdNode.derive(node);
     }
 
-    if (node === 1 && !this._node1) {
+    if (node === 1 && (!this._node1 || typeof this._node1.derive !== 'function')) {
 
       const xpub = this.getXpub();
       const hdNode = bip32Instance.fromBase58(xpub, Marscoin.mainnet);
@@ -299,16 +362,27 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
   }
 
   async getChangeAddressAsync() {
-    for (let offset = 0; offset <= this.gap_limit; offset++) {
-      const index = this.next_free_change_address_index + offset;
-      const address = this._getInternalAddressByIndex(index);
-      const history = await MARSConnection.getTransactionsByAddress(address);
-      if (history.length === 0) {
-        this.next_free_change_address_index = index;
-        return address;
+    return serializePerWallet(changeAllocLocks, this, async () => {
+      const base = this.getNextFreeChangeAddressIndex();
+      for (let offset = 0; offset <= this.gap_limit; offset++) {
+        const index = base + offset;
+        const address = this._getInternalAddressByIndex(index);
+        this.internal_addresses_cache[index] = address;
+        if (this._hasLocalAddressActivity(true, index)) {
+          continue;
+        }
+        const history = await MARSConnection.getTransactionsByAddress(address);
+        if (!Array.isArray(history)) {
+          throw new Error('Could not check the change address. Please reconnect and try again.');
+        }
+        if (history.length === 0) {
+          this.next_free_change_address_index = Math.max(this.next_free_change_address_index || 0, index);
+          this._reserved_change_address_index = index + 1;
+          return address;
+        }
       }
-    }
-    throw new Error('Could not find an unused change address. Refresh this wallet and try again.');
+      throw new Error('Could not find an unused change address. Refresh this wallet and try again.');
+    });
   }
 
   async fetchBalance() {
@@ -321,6 +395,10 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
         // doing binary search for last used address:
         this.next_free_change_address_index =
           await this._binarySearchIterationForInternalAddress(1000);
+        this._reserved_change_address_index = Math.max(
+          this._reserved_change_address_index || 0,
+          this.next_free_change_address_index
+        );
         this.next_free_address_index =
           await this._binarySearchIterationForExternalAddress(1000);
       } // end rescanning fresh wallet
@@ -373,6 +451,7 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     const txs =
       await MARSConnection.multiGetHistoryByAddress(lagAddressesToFetch); // <------ electrum call
 
+    const prevExternalIndex = this.next_free_address_index;
     for (
       let c = this.next_free_address_index;
       c < this.next_free_address_index + this.gap_limit;
@@ -387,6 +466,9 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
         // whoa, someone uses our wallet outside! better catch up
         this.next_free_address_index = c + 1;
       }
+    }
+    if (!this.civic && this.next_free_address_index !== prevExternalIndex) {
+      this._address = this._getExternalAddressByIndex(this.next_free_address_index);
     }
 
     for (
@@ -404,6 +486,10 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
         this.next_free_change_address_index = c + 1;
       }
     }
+    this._reserved_change_address_index = Math.max(
+      this._reserved_change_address_index || 0,
+      this.next_free_change_address_index
+    );
 
     // next, business as usuall. fetch balances
 
@@ -526,10 +612,6 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     }
 
     return { inputs, outputs, fee };
-  }
-
-  getNextFreeAddressIndex() {
-    return this.next_free_address_index;
   }
 
   // ggetPassport() {}
@@ -1511,9 +1593,13 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
   async broadcastTx(txhex) {
 
     const broadcast = await MARSConnection.broadcastV2(txhex);
-
-    if (broadcast.indexOf("successfully") !== -1) return true;
-    return broadcast.length === 64; // this means return string is txid (precise length), so it was broadcasted ok
+    const ok =
+      typeof broadcast === "string" &&
+      (broadcast.indexOf("successfully") !== -1 || broadcast.length === 64);
+    if (ok) {
+      this._advanceChangeHighWaterFromTxHex(txhex);
+    }
+    return ok;
   }
 
   static _getTransactionsFromHistories(histories) {

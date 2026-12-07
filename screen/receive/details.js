@@ -358,7 +358,7 @@ const ReceiveDetails = () => {
       // Default logic for non-Civic wallets
       if (wallet.chain === Chain.ONCHAIN) {
         try {
-          if (!isElectrumDisabled) newAddress = await Promise.race([wallet.getAddressAsync(), sleep(1000)]);
+          if (!isElectrumDisabled) newAddress = await Promise.race([wallet.getAddressAsync(), sleep(5000)]);
         } catch (_) {}
         if (newAddress === undefined) {
           // Fallback logic

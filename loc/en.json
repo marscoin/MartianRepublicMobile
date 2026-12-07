@@ -109,6 +109,7 @@
     "ask": "Have you saved your wallet’s backup phrase? This backup phrase is required to access your funds in case you lose this device. Without the backup phrase, your funds will be permanently lost.",
     "ask_no": "No, I have not.",
     "ask_yes": "Yes, I have.",
+    "litecoin_warning": "Use a recovery phrase dedicated to Marscoin. Do not reuse a Litecoin BIP39 mnemonic on Marscoin until migrated to post-quantum addresses (107'), as both currently share coin type 2'.",
     "ok": "OK, I wrote it down.",
     "ok_lnd": "OK, I have saved it.",
     "text": "Please take a moment to write down this mnemonic phrase on a piece of paper.\nIt’s your backup and you can use it to recover the wallet.",

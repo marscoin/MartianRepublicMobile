@@ -87,6 +87,9 @@ const PleaseBackup: React.FC = () => {
           </View>
           <View style={styles.list}>
             <View style={styles.secret}>{renderSecret()}</View>
+            {(!wallet || wallet.type === 'marscoin') && (
+              <Text style={[styles.hintText, { color: colors.alternativeTextColor }]}>{loc.pleasebackup.litecoin_warning}</Text>
+            )}
           </View>
           <View style={styles.bottom}>
             <Button testID="PleasebackupOk" onPress={handleBackButton} title={loc.pleasebackup.ok} />
@@ -145,6 +148,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginTop: 14,
     flexDirection: I18nManager.isRTL ? 'row-reverse' : 'row',
+  },
+  hintText: {
+    marginTop: 16,
+    fontSize: 13,
+    lineHeight: 18,
+    textAlign: 'center',
+    writingDirection: I18nManager.isRTL ? 'rtl' : 'ltr',
   },
 });
 
