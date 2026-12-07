@@ -1,5 +1,6 @@
 import sha256 from 'crypto-js/sha256';
 import * as bitcoin from 'bitcoinjs-lib';
+import { resolveCivicRecordOutputs } from './civic-savings';
 
 // Marks the failures a newcomer can fix by receiving Marscoin, so a screen can
 // offer the welcome grant or a way to get coins instead of a bare error.
@@ -71,8 +72,14 @@ export async function prepareCivicPublication({ wallet, data, prefix, feeRate, p
       metadataFingerprint: fingerprint,
     });
   }
+  const { targets, changeAddress } = await resolveCivicRecordOutputs({
+    wallet,
+    utxos,
+    civicAddress: address,
+    feeRate,
+  });
   const { tx, fee } = await wallet
-    .createTransaction(utxos, [{ address }], feeRate, address, 0xffffffff, false, undefined, `${prefix}${cid}`)
+    .createTransaction(utxos, targets, feeRate, changeAddress, 0xffffffff, false, undefined, `${prefix}${cid}`)
     .catch(error => {
       throw /^Not enough balance/.test(error?.message || '') ? insufficient(TOO_FEW) : error;
     });

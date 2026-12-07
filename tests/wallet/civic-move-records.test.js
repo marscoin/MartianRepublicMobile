@@ -21,7 +21,9 @@ jest.mock('../../class', () => ({ HDLegacyP2PKHWallet: class {} }));
 jest.mock('../../class/wallets/abstract-hd-electrum-wallet', () => ({
   AbstractHDElectrumWallet: { defaultRBFSequence: 0xfffffffd },
 }));
-jest.mock('../../blue_modules/MARSConnection', () => ({}));
+jest.mock('../../blue_modules/MARSConnection', () => ({
+  getTransactionsByAddress: jest.fn(async () => []),
+}));
 jest.mock('../../class/rng', () => ({ randomBytes: async size => require('crypto').randomBytes(size) }));
 
 jest.setTimeout(180000);
@@ -85,9 +87,15 @@ describe('the move request', () => {
     const [payload, address] = pin.mock.calls[0];
     expect(address).toBe(newWallet._getExternalAddressByIndex(0));
     expect(payload.data.new).toBe(newWallet._getExternalAddressByIndex(0));
-    // Every input belongs to the new wallet.
+    // Every input belongs to the new wallet, and excess change (> 0.01 MARS
+    // dust reserve) is routed to a fresh internal HD address (WO-003).
     const tx = bitcoin.Transaction.fromHex(publication.txHex);
     expect(tx.ins).toHaveLength(1);
+    const outAddrs = tx.outs
+      .filter(o => o.value > 0)
+      .map(o => ({ addr: bitcoin.address.fromOutputScript(o.script, network), value: o.value }));
+    expect(outAddrs).toContainEqual({ addr: newWallet._getExternalAddressByIndex(0), value: 1000000 });
+    expect(outAddrs.some(o => o.addr === newWallet._getInternalAddressByIndex(0) && o.value > 498000000)).toBe(true);
     expect(newWallet.getTxHex).toHaveBeenCalled();
     expect(oldWallet.getTxHex).not.toHaveBeenCalled();
   });
@@ -101,11 +109,17 @@ describe('approving or objecting', () => {
     expect(() => moveVoteRecord('nope', true)).toThrow('not known');
   });
 
-  it('sends the record from the civic wallet, nothing uploaded', async () => {
+  it('sends the record from the civic wallet and routes excess change to internal HD', async () => {
     const civic = fundedWallet(NEW_WORDS, true);
     const vote = await prepareMoveVote({ wallet: civic, txid: TXID, approve: true, feeRate: 10, ...drafts() });
     expect(opReturn(vote.txHex)).toBe(`MA_${TXID}`);
     expect(vote.address).toBe(civic._getExternalAddressByIndex(0));
+    const tx = bitcoin.Transaction.fromHex(vote.txHex);
+    const outAddrs = tx.outs
+      .filter(o => o.value > 0)
+      .map(o => ({ addr: bitcoin.address.fromOutputScript(o.script, network), value: o.value }));
+    expect(outAddrs).toContainEqual({ addr: civic._getExternalAddressByIndex(0), value: 1000000 });
+    expect(outAddrs.some(o => o.addr === civic._getInternalAddressByIndex(0) && o.value > 498000000)).toBe(true);
   });
 
   it('refuses a wallet that is not civic, and a move of one’s own identity', async () => {

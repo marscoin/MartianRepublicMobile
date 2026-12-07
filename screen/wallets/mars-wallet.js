@@ -178,6 +178,48 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     });
   }
 
+  /**
+   * Returns a fresh unused external receiving address distinct from index 0
+   * (m/44'/2'/0'/0/i, i >= 1) so general payments into a civic wallet never
+   * accumulate on the exposed civic identity address (WO-003).
+   */
+  async getSavingsReceiveAddressAsync() {
+    return serializePerWallet(externalAllocLocks, this, async () => {
+      const current =
+        Number.isInteger(this.next_free_address_index) && this.next_free_address_index >= 0
+          ? this.next_free_address_index
+          : 0;
+      const base = this.civic ? Math.max(1, current) : current;
+      for (let c = 0; c <= this.gap_limit; c++) {
+        const index = base + c;
+        const address = this._getExternalAddressByIndex(index);
+        this.external_addresses_cache[index] = address;
+
+        if (this._hasLocalAddressActivity(false, index)) {
+          continue;
+        }
+
+        let txs;
+        try {
+          txs = await MARSConnection.getTransactionsByAddress(address);
+        } catch (Err) {
+          throw new Error('Could not check the receiving address. Please reconnect and try again.');
+        }
+        if (!Array.isArray(txs)) {
+          throw new Error('Could not check the receiving address. Please reconnect and try again.');
+        }
+        if (txs.length === 0) {
+          this.next_free_address_index = index;
+          if (!this.civic) {
+            this._address = address;
+          }
+          return address;
+        }
+      }
+      throw new Error('Could not find an unused receiving address. Refresh this wallet and try again.');
+    });
+  }
+
   getNextFreeAddressIndex() {
     return this.next_free_address_index;
   }

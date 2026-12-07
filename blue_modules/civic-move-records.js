@@ -8,6 +8,7 @@
 import * as bitcoin from 'bitcoinjs-lib';
 import { buildCivicMoveRequest, civicAddressOf } from './wallet-move';
 import { prepareCivicPublication } from './citizenship-publication';
+import { resolveCivicRecordOutputs } from './civic-savings';
 
 export const MOVE_REQUESTS_URL = 'https://martianrepublic.org/api/civic/move-requests';
 export const CIVIC_TODO_URL = 'https://martianrepublic.org/api/civic/todo';
@@ -64,7 +65,13 @@ export async function prepareMoveVote({ wallet, txid, approve, subject, feeRate,
   await wallet.fetchUtxo();
   const utxos = wallet.getUtxo().filter(input => input.address === address);
   if (!utxos.length) throw new Error('Receive a little Marscoin in your civic wallet to cover the network fee.');
-  const { tx, fee } = await wallet.createTransaction(utxos, [{ address }], feeRate, address, 0xffffffff, false, undefined, record);
+  const { targets, changeAddress } = await resolveCivicRecordOutputs({
+    wallet,
+    utxos,
+    civicAddress: address,
+    feeRate,
+  });
+  const { tx, fee } = await wallet.createTransaction(utxos, targets, feeRate, changeAddress, 0xffffffff, false, undefined, record);
   const out = tx.outs.find(output => output.value === 0);
   const payload = out && bitcoin.script.decompile(out.script);
   if (!payload || payload[0] !== bitcoin.opcodes.OP_RETURN || Buffer.from(payload[1]).toString('utf8') !== record) {

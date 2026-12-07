@@ -345,15 +345,25 @@ const ReceiveDetails = () => {
     
     let newAddress;
   
-    if (wallet.civic) {
-      // If the wallet is a Civic wallet, always use the civic address
-      newAddress = wallet._address; // Assuming `_address` is the civic address
-
-    } else if (address) {
-      // Use the provided address
+    if (address) {
+      // Explicit address requested (e.g., civic identity fee-dust top-up).
       newAddress = address;
       setAddressBIP21Encoded(address);
-        Notifications.majorTomToGroundControl([address], [], []);
+      Notifications.majorTomToGroundControl([address], [], []);
+    } else if (wallet.civic) {
+      // WO-003: Never expose the pinned civic identity address (index 0) as a
+      // general-purpose receiving address; derive a fresh address at index >= 1.
+      try {
+        if (!isElectrumDisabled && typeof wallet.getSavingsReceiveAddressAsync === 'function') {
+          newAddress = await Promise.race([wallet.getSavingsReceiveAddressAsync(), sleep(5000)]);
+        }
+      } catch (_) {}
+      if (newAddress === undefined) {
+        const fallbackIdx = Math.max(1, wallet.getNextFreeAddressIndex ? wallet.getNextFreeAddressIndex() : 1);
+        newAddress = wallet._getExternalAddressByIndex(fallbackIdx);
+      } else {
+        saveToDisk();
+      }
     } else {
       // Default logic for non-Civic wallets
       if (wallet.chain === Chain.ONCHAIN) {
