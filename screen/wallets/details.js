@@ -1,6 +1,9 @@
 import { marsAlert } from '../../components/MarsDialog';
 import { hasUnfinishedMakerSwaps, hasUnfinishedSwaps } from '../../blue_modules/swap';
 import { isOlderFundsWallet } from '../../blue_modules/older-funds';
+import { sweepFeeRate } from '../../blue_modules/older-funds-flow';
+import { CIVIC_FEE_RESERVE, buildCivicSavingsSweep, planCivicSavingsSweep } from '../../blue_modules/civic-savings';
+import { formatMars } from '../../blue_modules/swap/present';
 import React, { useEffect, useState, useCallback, useContext, useRef, useMemo, useLayoutEffect } from 'react';
 import {
   View,
@@ -51,11 +54,13 @@ import { useTheme } from '../../components/themes';
 import triggerHapticFeedback, { HapticFeedbackTypes } from '../../blue_modules/hapticFeedback';
 
 const prompt = require('../../helpers/prompt');
+const MARSConnection = require('../../blue_modules/MARSConnection');
 
 const WalletDetails = (navigation) => {
   const { saveToDisk, wallets, deleteWallet, setSelectedWalletID, txMetadata } = useContext(BlueStorageContext);
   const { walletID } = useRoute().params;
   const [isLoading, setIsLoading] = useState(false);
+  const [isSweepingCivic, setIsSweepingCivic] = useState(false);
   const [backdoorPressed, setBackdoorPressed] = useState(0);
   const [backdoorBip47Pressed, setBackdoorBip47Pressed] = useState(0);
   const wallet = useRef(wallets.find(w => w.getID() === walletID)).current;
@@ -232,6 +237,67 @@ const WalletDetails = (navigation) => {
     navigate('MoveWallet', {
       walletID: wallet.getID(),
     });
+
+  const onSweepCivicSavingsPressed = async () => {
+    if (isSweepingCivic) return;
+    setIsSweepingCivic(true);
+    try {
+      await MARSConnection.waitTillConnected();
+      await wallet.fetchBalance();
+      await wallet.fetchUtxo();
+      const destination = await wallet.getSavingsReceiveAddressAsync();
+      const feeRate = await sweepFeeRate();
+      const plan = planCivicSavingsSweep({
+        wallet,
+        utxos: wallet.getUtxo(),
+        destination,
+        feeRate,
+        keepReserve: CIVIC_FEE_RESERVE,
+      });
+      await saveToDisk();
+      const shortDest = `${destination.slice(0, 10)}…${destination.slice(-6)}`;
+      marsAlert(
+        'Move balance off exposed civic address',
+        `Move ${formatMars(plan.swept)} to fresh address ${shortDest}?\n\n` +
+          `${formatMars(plan.kept)} stays on your civic identity address for future fees. ` +
+          `Network fee: ${formatMars(plan.fee)}.`,
+        [
+          { text: loc._.cancel, style: 'cancel', onPress: () => {} },
+          {
+            text: 'Move balance',
+            style: 'default',
+            onPress: async () => {
+              setIsSweepingCivic(true);
+              try {
+                if (await Biometric.isBiometricUseCapableAndEnabled()) {
+                  if (!(await Biometric.unlockWithBiometrics())) return;
+                }
+                const built = await buildCivicSavingsSweep({ wallet, plan });
+                if (!(await wallet.broadcastTx(built.txHex))) {
+                  throw new Error(loc.errors.broadcast);
+                }
+                await saveToDisk();
+                triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
+                marsAlert(
+                  'Balance moved',
+                  `Sent ${formatMars(built.swept)} to ${shortDest}.\n\nTransaction: ${built.txid}`,
+                );
+              } catch (err) {
+                triggerHapticFeedback(HapticFeedbackTypes.NotificationError);
+                marsAlert('Move balance failed', err?.message || 'Could not sweep civic balance.');
+              } finally {
+                setIsSweepingCivic(false);
+              }
+            },
+          },
+        ],
+      );
+    } catch (err) {
+      marsAlert('Move balance off exposed civic address', err?.message || 'Unable to prepare sweep. Please try again.');
+    } finally {
+      setIsSweepingCivic(false);
+    }
+  };
 
   const navigateToPaymentCodes = () =>
     navigate('PaymentCodeRoot', {
@@ -612,6 +678,15 @@ const WalletDetails = (navigation) => {
                   note="Check the addresses earlier versions of the Republic's wallet used for these recovery words."
                   onPress={navigateToFindOlderFunds}
                   testID="FindOlderFunds"
+                />
+              )}
+              {isOlderFundsWallet(wallet) && wallet.civic && (
+                <DetailAction
+                  icon="arrow-right-circle"
+                  title={isSweepingCivic ? 'Preparing balance move…' : 'Move balance off exposed civic address'}
+                  note="Keep 0.01 MARS of fee dust on your civic identity address and sweep the rest to a fresh unused address in this wallet."
+                  onPress={onSweepCivicSavingsPressed}
+                  testID="SweepCivicSavings"
                 />
               )}
               {isOlderFundsWallet(wallet) && (

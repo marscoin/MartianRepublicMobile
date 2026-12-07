@@ -111,4 +111,15 @@ describe('Civic savings and change decoupling (WO-003)', () => {
     // Civic identity accessor remains pinned to index 0.
     expect(wallet.getAddress()).toBe(civicAddr);
   });
+
+  it('wires the one-click sweep button into WalletDetails for civic wallets', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const src = fs.readFileSync(path.join(__dirname, '../../screen/wallets/details.js'), 'utf8');
+    expect(src).toContain('testID="SweepCivicSavings"');
+    expect(src).toContain('Move balance off exposed civic address');
+    expect(src).toContain('planCivicSavingsSweep');
+    expect(src).toContain('buildCivicSavingsSweep');
+    expect(src).toContain('getSavingsReceiveAddressAsync');
+  });
 });
