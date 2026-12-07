@@ -1,6 +1,7 @@
 import * as bitcoin from 'bitcoinjs-lib';
 import { createSwapEngine, SwapState, swapContracts } from '../../blue_modules/swap/engine';
-import { BTC_NETWORK, MARS_NETWORK, buildClaimTx, extractPreimage, headerMerkleRoot, htlcOutputScript } from '../../blue_modules/swap/htlc';
+import { BTC_NETWORK, MARS_NETWORK, extractPreimage, headerMerkleRoot, htlcOutputScript } from '../../blue_modules/swap/htlc';
+import { headerId } from '../../blue_modules/swap/mars-headers';
 import { createBtcWallet } from '../../blue_modules/swap/btc-wallet';
 
 // A simulated pair of chains, relay and maker. All keys are synthetic.
@@ -20,7 +21,7 @@ const txHexPaying = (script, value, salt = 1) => {
   return tx;
 };
 
-function world() {
+function world({ secret = preimage } = {}) {
   const state = {
     time: 1794000000000,
     marsHeight: 3598300,
@@ -38,6 +39,10 @@ function world() {
     watches: [],
     swallowMarsBroadcasts: false,
     saved: [],
+    // Difficulty every simulated Marscoin block claims, and blocks the second
+    // node reports differently from the relay (height -> hash).
+    difficulty: 100000,
+    explorerBlocks: new Map(),
   };
   const records = new Map();
   const store = {
@@ -59,6 +64,15 @@ function world() {
     [...state.mars.txs.values()].some(tx =>
       tx.ins.some(input => input.index === vout && Buffer.from(input.hash).reverse().toString('hex') === txid),
     );
+
+  // Simulated headers: the height in the version field (so every block has its
+  // own hash) and, for a block holding a transaction, that txid as merkle root.
+  const marsHeader = height => {
+    const txid = ([...state.mars.heights.entries()].find(([, h]) => h === height) || ['00'.repeat(32)])[0];
+    const version = Buffer.alloc(4);
+    version.writeUInt32LE(height);
+    return Buffer.concat([version, Buffer.alloc(32), Buffer.from(txid, 'hex').reverse(), Buffer.alloc(12)]).toString('hex');
+  };
 
   const chain = {
     watchtowerAvailable: async () => state.watchtower,
@@ -94,9 +108,10 @@ function world() {
     transactionHex: async txid => state.mars.txs.get(txid).toHex(),
     // A single-transaction block: the merkle root is the txid itself.
     merkle: async () => ({ branch: [], position: 0 }),
-    header: async height => {
-      const txid = ([...state.mars.heights.entries()].find(([, h]) => h === height) || ['00'.repeat(32)])[0];
-      return Buffer.concat([Buffer.alloc(36), Buffer.from(txid, 'hex').reverse(), Buffer.alloc(12)]).toString('hex');
+    header: async height => marsHeader(height),
+    explorerBlockHash: async height => {
+      if (height > state.marsHeight + state.explorerHeightOffset) throw new Error('The Marscoin explorer could not answer.');
+      return state.explorerBlocks.get(height) || headerId(marsHeader(height));
     },
     broadcast: jest.fn(async hex => {
       const tx = bitcoin.Transaction.fromHex(hex);
@@ -204,7 +219,11 @@ function world() {
   let ids = 0;
   const wallet = createBtcWallet({ seed, esplora: btc });
   // The simulated chain has no mining; proof of work is covered by mars-headers.test.js.
-  const verifyHeaders = jest.fn(hexes => hexes.map(hex => ({ merkleRoot: headerMerkleRoot(hex) })));
+  const verifyHeaders = jest.fn(hexes =>
+    hexes.map(hex => ({ merkleRoot: headerMerkleRoot(hex), id: headerId(hex), difficulty: state.difficulty })),
+  );
+  // A block well below the simulated heights, which both services report.
+  const checkpoint = { height: 3598000, hash: headerId(marsHeader(3598000)) };
   const engine = createSwapEngine({
     chain,
     btc,
@@ -212,6 +231,7 @@ function world() {
     swapKey,
     wallet,
     verifyHeaders,
+    checkpoint,
     now: () => state.time,
     randomId: () => `swap-${++ids}`,
   });
@@ -221,7 +241,7 @@ function world() {
     marsAmount: 7050000000,
     btcAmount: 6244,
     makerPubkey: maker.publicKey.toString('hex'),
-    paymentHash: paymentHash.toString('hex'),
+    paymentHash: bitcoin.crypto.hash160(secret).toString('hex'),
     marsLocktime: state.marsHeight + 480,
     expiresAt: state.time / 1000 + 900,
     ...overrides,
@@ -238,17 +258,16 @@ function world() {
     const contracts = swapContracts(swap);
     const funding = [...state.btcTxs.values()].map(({ tx }) => tx).find(tx => tx.outs.some(out => out.script.equals(contracts.btcOutput)));
     const vout = funding.outs.findIndex(out => out.script.equals(contracts.btcOutput));
-    const tx = buildClaimTx({
-      script: contracts.btc,
-      txid: funding.getId(),
-      vout,
-      value: funding.outs[vout].value,
-      fee: 600,
-      preimage,
-      privkey: makerKey,
-      destination: MAKER_BTC,
-      network: BTC_NETWORK,
-    });
+    // Built here rather than with the app's own claim code, as another
+    // wallet would: [signature, secret, 1, script].
+    const value = funding.outs[vout].value;
+    const tx = new bitcoin.Transaction();
+    tx.version = 2;
+    tx.addInput(Buffer.from(funding.getId(), 'hex').reverse(), vout, 0xfffffffe);
+    tx.addOutput(bitcoin.address.toOutputScript(MAKER_BTC, BTC_NETWORK), value - 600);
+    const digest = tx.hashForWitnessV0(0, contracts.btc, value, bitcoin.Transaction.SIGHASH_ALL);
+    const signature = bitcoin.script.signature.encode(maker.sign(digest), bitcoin.Transaction.SIGHASH_ALL);
+    tx.setWitness(0, [signature, secret, Buffer.from([1]), contracts.btc]);
     state.btcTxs.set(tx.getId(), { tx, confirmed: true });
     return tx;
   };
@@ -339,6 +358,25 @@ describe('Atomic swap engine (Bitcoin to Marscoin)', () => {
     expect(new Set(w.state.mars.broadcasts).size).toBe(1);
   });
 
+  it.each([33, 1, 520])('claims Marscoin when the seller collects with a %i-byte secret', async length => {
+    // The contract accepts any secret up to 520 bytes. Reading only 32-byte
+    // secrets left the buyer waiting forever while the seller kept the Bitcoin.
+    const secret = Buffer.alloc(length, 0x42);
+    const w = world({ secret });
+    const swap = await toReadyToPay(w);
+    w.fundWallet(50000);
+    await w.engine.pay(swap, w.wallet);
+    w.makerClaimsBtc(swap);
+    await w.engine.advance(swap);
+    expect(swap.preimage).toBe(secret.toString('hex'));
+    expect(swap.state).toBe(SwapState.CLAIMING);
+    const claim = bitcoin.Transaction.fromHex(w.state.mars.broadcasts[0]);
+    expect(claim.ins[0].witness[1]).toEqual(secret);
+    w.confirmAll();
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.COMPLETED);
+  });
+
   it('saves the swap before announcing it and never stores a private key', async () => {
     const w = world();
     w.chain.accept.mockImplementationOnce(async () => {
@@ -419,6 +457,42 @@ describe('Atomic swap engine (Bitcoin to Marscoin)', () => {
     expect(swap.btcRefunds).toHaveLength(0);
   });
 
+  it.each([
+    [5000, 6],
+    [10000, 6],
+    [10001, 12],
+  ])('waits for more Marscoin confirmations on a bigger swap: %i MARS needs %i', async (mars, required) => {
+    const w = world();
+    const swap = await w.start({ marsAmount: mars * 100000000 });
+    w.makerLocksMars(swap);
+    w.state.marsHeight += 1; // two confirmations, enough only for a small swap
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.WAITING_MARS);
+    expect(swap.error).toContain(`2 of ${required}`);
+    w.state.marsHeight += required - 3;
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.WAITING_MARS);
+    expect(swap.error).toContain(`${required - 1} of ${required}`);
+    w.state.marsHeight += 1;
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.READY_TO_PAY);
+  });
+
+  it('re-checks the larger confirmation count with the second node before paying', async () => {
+    const w = world();
+    const swap = await w.start({ marsAmount: 5000 * 100000000 });
+    w.makerLocksMars(swap);
+    w.state.marsHeight += 5;
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.READY_TO_PAY);
+    w.fundWallet(50000);
+    // The second node now reports the lock with fewer confirmations (a reorganisation, say).
+    const explorerOutput = w.chain.explorerOutput;
+    w.chain.explorerOutput = async (...args) => ({ ...(await explorerOutput(...args)), confirmations: 5 });
+    await expect(w.engine.pay(swap, w.wallet)).rejects.toThrow('could not be confirmed just now');
+    expect(w.state.btcBroadcasts).toHaveLength(0);
+  });
+
   it('does not accept a Marscoin lock that is too small, unconfirmed, or unknown to the second node', async () => {
     const w = world();
     const swap = await w.start();
@@ -472,6 +546,77 @@ describe('Atomic swap engine (Bitcoin to Marscoin)', () => {
     expect(w.verifyHeaders.mock.calls[0][0]).toHaveLength(2);
   });
 
+  describe('the blocks behind a Marscoin lock', () => {
+    it('checks every block from the lock up to the tip, not just the first two', async () => {
+      const w = world();
+      const swap = await w.start();
+      w.makerLocksMars(swap);
+      w.state.marsHeight += 9; // ten confirmations by now
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.READY_TO_PAY);
+      const checked = w.verifyHeaders.mock.calls[w.verifyHeaders.mock.calls.length - 1][0];
+      expect(checked).toHaveLength(10);
+      expect(checked[9]).toBe(await w.chain.header(w.state.marsHeight));
+    });
+
+    it('refuses a run of blocks that does not end at the second node’s block at the tip', async () => {
+      const w = world();
+      const swap = await w.start();
+      w.makerLocksMars(swap);
+      w.state.marsHeight += 1;
+      w.state.explorerBlocks.set(w.state.marsHeight, 'ab'.repeat(32)); // the relay is on a side branch
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.WAITING_MARS);
+      expect(swap.error).toMatch(/second Marscoin node/);
+      w.state.explorerBlocks.clear();
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.READY_TO_PAY);
+    });
+
+    it('waits for more blocks while the confirming blocks carry less work than the real chain', async () => {
+      const w = world();
+      w.state.difficulty = 30000; // a quiet spell, or cheaply mined forgeries
+      const swap = await w.start();
+      w.makerLocksMars(swap);
+      w.state.marsHeight += 1; // two blocks: 60,000 of the 80,000 a small swap needs
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.WAITING_MARS);
+      expect(swap.error).toMatch(/mining on the Marscoin network is light/);
+      w.state.marsHeight += 1; // three: 90,000
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.READY_TO_PAY);
+    });
+
+    it('verifies nothing through services that are not on the chain through the checkpoint', async () => {
+      const w = world();
+      const swap = await w.start();
+      w.makerLocksMars(swap);
+      w.state.marsHeight += 1;
+      const header = w.chain.header;
+      w.chain.header = async height => (height === 3598000 ? '00'.repeat(80) : header(height));
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.WAITING_MARS);
+      expect(swap.error).toMatch(/not on the Marscoin chain/);
+
+      const other = world();
+      const second = await other.start();
+      other.makerLocksMars(second);
+      other.state.marsHeight += 1;
+      other.state.explorerBlocks.set(3598000, 'cd'.repeat(32));
+      await other.engine.advance(second);
+      expect(second.state).toBe(SwapState.WAITING_MARS);
+      expect(second.error).toMatch(/not on the Marscoin chain/);
+    });
+
+    it('ignores a lock in a block at or below the checkpoint', async () => {
+      const w = world();
+      const swap = await w.start();
+      w.makerLocksMars(swap, { height: 3598000 });
+      await w.engine.advance(swap);
+      expect(swap.state).toBe(SwapState.WAITING_MARS);
+    });
+  });
+
   it('fails harmlessly when the seller never locks Marscoin', async () => {
     const w = world();
     const swap = await w.start();
@@ -480,6 +625,63 @@ describe('Atomic swap engine (Bitcoin to Marscoin)', () => {
     expect(swap.state).toBe(SwapState.FAILED);
     expect(swap.error).toMatch(/No Bitcoin was sent/);
     expect(w.state.btcBroadcasts).toHaveLength(0);
+  });
+
+  it('refuses to start paying with fewer than sixteen Bitcoin blocks left', async () => {
+    const w = world();
+    const swap = await toReadyToPay(w);
+    w.fundWallet(50000);
+    w.state.btcHeight = swap.btcLocktime - 15;
+    await expect(w.engine.pay(swap, w.wallet)).rejects.toThrow('Too little time');
+    expect(w.state.btcBroadcasts).toHaveLength(0);
+    // A pass then ends the swap before anything is paid.
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.FAILED);
+
+    const ok = world();
+    const other = await toReadyToPay(ok);
+    ok.fundWallet(50000);
+    ok.state.btcHeight = other.btcLocktime - 16;
+    await ok.engine.pay(other, ok.wallet);
+    expect(other.state).toBe(SwapState.BTC_SENT);
+  });
+
+  it('says so when less than the agreed Bitcoin is in the contract, and returns it after the time lock', async () => {
+    const w = world();
+    const swap = await toReadyToPay(w);
+    // Paid from another wallet, 1,000 sats short.
+    const short = txHexPaying(swapContracts(swap).btcOutput, swap.btcAmount - 1000, 4);
+    w.state.btcTxs.set(short.getId(), { tx: short, confirmed: true });
+    w.state.btcHeight = swap.btcLocktime - 15; // the time to pay has run out
+    await w.engine.advance(swap);
+    expect(swap.state).toBe(SwapState.FAILED);
+    expect(swap.error).not.toMatch(/No Bitcoin was sent/);
+    expect(swap.error).toMatch(/^The time to pay safely ran out\. 5,244 sats was paid into this swap’s Bitcoin contract/);
+    expect(swap.error).toContain('less than the 6,244 sats agreed');
+    expect(swap.error).toContain(`after the time lock at Bitcoin block ${swap.btcLocktime}`);
+
+    // And it does come back.
+    w.state.btcHeight = swap.btcLocktime;
+    await w.engine.tick();
+    const refund = bitcoin.Transaction.fromHex(w.state.btcBroadcasts[w.state.btcBroadcasts.length - 1]);
+    expect(Buffer.from(refund.ins[0].hash).reverse().toString('hex')).toBe(short.getId());
+    expect(bitcoin.address.fromOutputScript(refund.outs[0].script, BTC_NETWORK)).toBe(w.wallet.address(0, 1));
+  });
+
+  it('does not claim nothing was sent when a short payment sits in a cancelled swap', async () => {
+    const w = world();
+    const swap = await w.start();
+    const short = txHexPaying(swapContracts(swap).btcOutput, 3000, 4);
+    w.state.btcTxs.set(short.getId(), { tx: short, confirmed: false });
+    await w.engine.cancel(swap);
+    expect(swap.state).toBe(SwapState.FAILED);
+    expect(swap.error).toMatch(/^Cancelled before payment\. 3,000 sats was paid into this swap’s Bitcoin contract/);
+    expect(swap.error).toContain('comes back');
+
+    const clean = world();
+    const other = await clean.start();
+    await clean.engine.cancel(other);
+    expect(other.error).toBe('Cancelled before payment. No Bitcoin was sent.');
   });
 
   it('refuses to pay once the safe window has closed or the lock has gone', async () => {

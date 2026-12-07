@@ -4,7 +4,15 @@ import tls from 'tls';
 import { headerMerkleRoot, merkleRoot } from '../../blue_modules/swap/htlc';
 import { createEsplora } from '../../blue_modules/swap/esplora';
 import { createMarsSwapChain, SWAP_RELAY } from '../../blue_modules/swap/mars-chain';
-import { bitsToTarget, targetDifficulty, verifyHeaderChain } from '../../blue_modules/swap/mars-headers';
+import {
+  MARS_CHECKPOINT,
+  MIN_WORK_PER_CONFIRMATION,
+  bitsToTarget,
+  chainWork,
+  headerId,
+  targetDifficulty,
+  verifyHeaderChain,
+} from '../../blue_modules/swap/mars-headers';
 import { rankOffers } from '../../blue_modules/swap/safety';
 import { MARS_MAINNET_GENESIS } from '../../blue_modules/mars-electrum-peer';
 
@@ -87,6 +95,23 @@ live('Live swap services (read-only)', () => {
     const headers = verifyHeaderChain(hexes);
     expect(headers).toHaveLength(3);
     console.log(`difficulty ${Math.round(targetDifficulty(bitsToTarget(headers[2].bits)))} at block ${tip - 2}`);
+  });
+
+  it('finds the checkpoint block on the relay and on the explorer node', async () => {
+    expect(headerId(await chain.header(MARS_CHECKPOINT.height))).toBe(MARS_CHECKPOINT.hash);
+    expect(await chain.explorerBlockHash(MARS_CHECKPOINT.height)).toBe(MARS_CHECKPOINT.hash);
+  });
+
+  it('checks a run of real blocks up to the tip the way a large swap lock is checked', async () => {
+    // Two blocks back, so the explorer node has surely reached the last one.
+    const top = (await chain.tipHeight()) - 2;
+    const hexes = [];
+    for (let height = top - 11; height <= top; height++) hexes.push(await chain.header(height));
+    const headers = verifyHeaderChain(hexes);
+    expect(headers[11].id).toBe(await chain.explorerBlockHash(top));
+    const work = chainWork(headers);
+    const share = Math.round((work / (12 * MIN_WORK_PER_CONFIRMATION)) * 100);
+    console.log(`12 blocks to ${top}: ${Math.round(work)} work, ${share}% of the requirement`);
   });
 
   it('reads and ranks the live order book', async () => {

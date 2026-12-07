@@ -4,7 +4,10 @@ import { createBtcWallet, isBitcoinAddress } from '../../blue_modules/swap/btc-w
 import { coinsToAtomic, createMarsSwapChain } from '../../blue_modules/swap/mars-chain';
 import {
   btcFeeProblem,
+  MARS_CONFIRMATION_TABLE,
+  MIN_BTC_PAY_BLOCKS,
   btcWindowProblem,
+  marsConfirmationsFor,
   normalizeOffer,
   rankOffers,
   refundGapSeconds,
@@ -49,9 +52,31 @@ describe('Swap timelock safety', () => {
     expect(refundOrderProblem({ ...fresh, marsHeight: 1129 })).toMatch(/too close/);
   });
 
-  it('requires two hours of Bitcoin window and known heights', () => {
-    expect(btcWindowProblem({ btcHeight: 512, btcLocktime: 524 })).toBeNull();
-    expect(btcWindowProblem({ btcHeight: 513, btcLocktime: 524 })).toMatch(/Too little time/);
+  it('asks for more Marscoin confirmations as swaps get bigger', () => {
+    const MARS = 100000000;
+    expect(MARS_CONFIRMATION_TABLE).toEqual([
+      { upToMars: 1000, confirmations: 2 },
+      { upToMars: 10000, confirmations: 6 },
+      { upToMars: Infinity, confirmations: 12 },
+    ]);
+    expect(marsConfirmationsFor(70.5 * MARS)).toBe(2);
+    expect(marsConfirmationsFor(1000 * MARS)).toBe(2);
+    expect(marsConfirmationsFor(1000 * MARS + 1)).toBe(6);
+    expect(marsConfirmationsFor(10000 * MARS)).toBe(6);
+    expect(marsConfirmationsFor(10000 * MARS + 1)).toBe(12);
+    expect(marsConfirmationsFor(1000000 * MARS)).toBe(12);
+    // Anything unreadable is treated as the largest swap.
+    expect(marsConfirmationsFor(undefined)).toBe(12);
+    expect(marsConfirmationsFor(NaN)).toBe(12);
+  });
+
+  it('lets a payment start only with sixteen Bitcoin blocks left, and only from known heights', () => {
+    // The seller collects only with twelve blocks to spare and refuses
+    // acceptances with fewer than sixteen: a later payment would just unwind.
+    expect(MIN_BTC_PAY_BLOCKS).toBe(16);
+    expect(btcWindowProblem({ btcHeight: 508, btcLocktime: 524 })).toBeNull();
+    expect(btcWindowProblem({ btcHeight: 509, btcLocktime: 524 })).toMatch(/Too little time/);
+    expect(btcWindowProblem({ btcHeight: 512, btcLocktime: 524 })).toMatch(/Too little time/);
     expect(btcWindowProblem({ btcHeight: undefined, btcLocktime: 524 })).toMatch(/unavailable/);
     expect(refundOrderProblem({ ...fresh, marsHeight: 0 })).toMatch(/unavailable/);
   });
@@ -390,6 +415,17 @@ describe('Marscoin swap relay and chain', () => {
     expect(fetch.mock.calls[0][0]).toBe(`https://explore.marscoin.org/api/tx/${txid}`);
     await expect(chain.explorerOutput('cd'.repeat(32), 0)).rejects.toThrow('unexpected');
     await expect(chain.explorerOutput(txid, 4)).rejects.toThrow('unexpected');
+  });
+
+  it('reads the second node’s block hash at a height and rejects anything else', async () => {
+    const hash = 'ab'.repeat(32);
+    const reply = body => jest.fn(async () => ({ ok: true, json: async () => body }));
+    let fetch = reply({ blockHash: hash });
+    expect(await createMarsSwapChain({ request: jest.fn(), fetch }).explorerBlockHash(3612000)).toBe(hash);
+    expect(fetch.mock.calls[0][0]).toBe('https://explore.marscoin.org/api/block-index/3612000');
+    fetch = reply({ blockHash: 'not a hash' });
+    await expect(createMarsSwapChain({ request: jest.fn(), fetch }).explorerBlockHash(3612000)).rejects.toThrow('unexpected block');
+    await expect(createMarsSwapChain({ request: jest.fn(), fetch }).explorerBlockHash(-1)).rejects.toThrow('Invalid block height');
   });
 
   it('agrees a Marscoin height only when the relay and the second node are close, taking the higher', async () => {

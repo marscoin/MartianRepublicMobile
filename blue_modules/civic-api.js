@@ -24,8 +24,15 @@ const sessions = createCivicSessionManager({
     },
   },
   async authenticate(wallet) {
-    const response = await axios.post('https://martianrepublic.org/api/token', createCivicAuthRequest(wallet), { timeout: 15000 });
-    return response.data;
+    try {
+      const response = await axios.post('https://martianrepublic.org/api/token', createCivicAuthRequest(wallet), { timeout: 15000 });
+      return response.data;
+    } catch (error) {
+      // A moved identity is an answer, not a failure: it names the new address.
+      const data = error?.response?.status === 403 ? error.response.data : null;
+      if (typeof data?.moved_to === 'string') return { moved_to: data.moved_to };
+      throw error;
+    }
   },
 });
 

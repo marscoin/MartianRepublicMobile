@@ -4,7 +4,7 @@ import { Text, TouchableOpacity, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { advanceSwaps, getSwapServices, useSwaps } from '../../blue_modules/swap';
 import { isSwapFinished } from '../../blue_modules/swap/engine';
-import { describeSwap, formatBtc, formatMars, formatSats, satsPerMars } from '../../blue_modules/swap/present';
+import { closingAdvice, describeSwap, formatBtc, formatMars, formatSats, satsPerMars } from '../../blue_modules/swap/present';
 import { CivicButton } from '../../components/CivicUi';
 import { SectionHeading, SmallAction, WorkspaceNotice, WorkspaceScreen, styles } from '../workspace/WorkspaceUi';
 import { Row, swapStyles, useSwapWallet } from './SwapUi';
@@ -56,7 +56,7 @@ export default function SwapHome() {
   const take = offer => {
     marsAlert(
       `Swap ${formatSats(offer.btcAmount)} for ${formatMars(offer.marsAmount)}?`,
-      'The seller locks the Marscoin first. You pay Bitcoin only after this app has verified that lock, and your Bitcoin returns automatically if the swap does not complete.\n\nOnce you have paid, the swap is handed to the network’s watchtower and completes even if your phone is off.',
+      'The seller locks the Marscoin first. You pay Bitcoin only after this app has verified that lock, and your Bitcoin returns automatically if the swap does not complete.\n\nOnce you have paid, the app asks the network’s watchtower to finish the swap for you. Until the swap screen says the watchtower has it, open the app now and then: the app claims your Marscoin, or recovers your Bitcoin, only while it is open.',
       [
         { text: 'Not now', style: 'cancel' },
         {
@@ -128,6 +128,7 @@ export default function SwapHome() {
             <Text style={styles.secondaryText}>
               {formatSats(active.btcAmount)} for {formatMars(active.marsAmount)}
             </Text>
+            {closingAdvice(active) ? <Text style={styles.caption}>{closingAdvice(active)}</Text> : null}
             <Text style={styles.actionText}>Open</Text>
           </TouchableOpacity>
         </>
@@ -207,7 +208,7 @@ export default function SwapHome() {
 
 const HOW =
   '1. You reserve an offer. The seller locks the Marscoin on the Marscoin chain so that only you can collect it, using a secret only the seller knows.\n\n' +
-  '2. This app verifies that lock with two independent Marscoin nodes.\n\n' +
+  '2. This app checks that lock itself: every block from the one holding it up to the newest must carry real mining work, and a second Marscoin node must show the same. Bigger swaps wait for more blocks.\n\n' +
   '3. You lock Bitcoin so that only the seller can collect it, and only by revealing that same secret.\n\n' +
   '4. When the seller collects the Bitcoin, the secret appears on the Bitcoin chain and this app uses it to collect your Marscoin.\n\n' +
   'If the seller never collects, your Bitcoin unlocks back to you after about four hours. The only cost beyond the offer price is network fees.';

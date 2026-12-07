@@ -494,6 +494,26 @@ describe('never revealing the secret unsafely', () => {
     expect(now.state).toBe(MakerState.MARS_LOCKED);
     expect(now.note).toContain('too late');
   });
+
+  it('collects only with at least twelve Bitcoin blocks to spare before the buyer can take it back', async () => {
+    // Confirmed with eleven blocks left: three used to be enough, which left
+    // the claim racing the buyer's refund.
+    const late = await locked();
+    late.w.mineBtc(11);
+    late.w.payBtc(late.record);
+    late.w.mineBtc(2);
+    await late.w.engine.tick();
+    expect(late.w.state.btcBroadcasts).toEqual([]);
+    expect((await late.w.one()).note).toContain('too late');
+
+    const inTime = await locked();
+    inTime.w.mineBtc(10);
+    inTime.w.payBtc(inTime.record);
+    inTime.w.mineBtc(2); // twelve blocks left
+    await inTime.w.engine.tick();
+    expect(inTime.w.state.btcBroadcasts).toHaveLength(1);
+    expect((await inTime.w.one()).state).toBe(MakerState.CLAIMING);
+  });
 });
 
 describe('taking the Marscoin back', () => {

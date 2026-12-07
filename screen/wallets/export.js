@@ -123,6 +123,12 @@ const WalletExport = () => {
                 {wallet.getSecret()}
               </BlueText>
             )}
+            {wallet.type === 'marscoin' && (
+              <>
+                <BlueSpacing10 />
+                <BlueText style={[styles.hint, { color: colors.alternativeTextColor }]}>{loc.pleasebackup.litecoin_warning}</BlueText>
+              </>
+            )}
             {wallet.type === WatchOnlyWallet.type && (
               <HandoffComponent
                 title={loc.wallets.xpub_title}
@@ -160,6 +166,12 @@ const styles = StyleSheet.create({
   },
   secretWritingDirection: {
     writingDirection: 'ltr',
+  },
+  hint: {
+    fontSize: 13,
+    lineHeight: 18,
+    textAlign: 'center',
+    paddingHorizontal: 20,
   },
 });
 

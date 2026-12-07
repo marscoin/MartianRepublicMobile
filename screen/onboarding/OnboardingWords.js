@@ -6,6 +6,7 @@ import { BlueStorageContext } from '../../blue_modules/storage-context';
 import { civicColors as c } from '../../components/CivicUi';
 import usePrivacy from '../../hooks/usePrivacy';
 import { MarsElectrumWallet } from '../wallets/mars-wallet';
+import loc from '../../loc';
 import { OnboardingFrame, Paragraph, styles } from './OnboardingUi';
 
 export const CIVIC_LABEL = 'CIVIC WALLET';
@@ -100,6 +101,7 @@ export default function OnboardingWords() {
         ))}
       </View>
       <Text style={styles.note}>Do not photograph them or keep them in a message or a note on this phone.</Text>
+      <Text style={styles.note}>{loc.pleasebackup.litecoin_warning}</Text>
     </OnboardingFrame>
   );
 }

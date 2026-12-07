@@ -24,6 +24,7 @@ import { requestCameraAuthorization } from '../../helpers/scan-qr';
 import { useTheme } from '../../components/themes';
 import { getTransactionsByAddress } from '../../blue_modules/MARSConnection';
 import { MarsElectrumWallet } from './mars-wallet';
+import ClaimNotice from '../../components/ClaimNotice';
 
 const MARSConnection = require('../../blue_modules/MARSConnection')
 
@@ -288,6 +289,7 @@ const WalletTransactions = ({ navigation }) => {
             <LNNodeBar canSend={lnNodeInfo.canSend} canReceive={lnNodeInfo.canReceive} itemPriceUnit={itemPriceUnit} />
           </View>
         )}
+        <ClaimNotice wallet={wallet} />
         <View style={styles.listHeaderTextRow}>
           <Text style={[styles.listHeaderText, stylesHook.listHeaderText]}>{loc.transactions.list_title}</Text>
         </View>

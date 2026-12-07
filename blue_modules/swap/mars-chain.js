@@ -6,6 +6,11 @@ import * as bitcoin from 'bitcoinjs-lib';
 import { electrumScriptHash } from './htlc';
 import { normalizeOffer } from './safety';
 
+// Both are run by the Marscoin Foundation. No Marscoin explorer run by anyone
+// else could be found on 2026-11-30: CryptoID and CoinExplorer do not carry
+// Marscoin, and explore2, explorer and phobos.marscoin.org show the same
+// Foundation node. So agreement between the two is not treated as proof: a
+// swap lock must also be in blocks carrying real proof of work (engine.js).
 export const SWAP_RELAY = { host: 'electrum.marscoin.org', ssl: '50002' };
 export const MARS_EXPLORER = 'https://explore.marscoin.org';
 
@@ -192,6 +197,16 @@ export function createMarsSwapChain({ request, fetch, explorer = MARS_EXPLORER, 
     async watchStatus(id) {
       const status = await request('atomicswap.watch_status', [id]);
       return status && typeof status === 'object' ? status : null;
+    },
+
+    // The hash of the block at a height, according to the separate full node.
+    async explorerBlockHash(height) {
+      if (!Number.isSafeInteger(height) || height <= 0) throw new Error('Invalid block height.');
+      const found = await explore(`/api/block-index/${height}`);
+      if (typeof found?.blockHash !== 'string' || !/^[0-9a-f]{64}$/.test(found.blockHash)) {
+        throw new Error('The Marscoin explorer returned an unexpected block.');
+      }
+      return found.blockHash;
     },
 
     // The transaction that spent an output according to the separate full

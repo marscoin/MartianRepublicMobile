@@ -8,7 +8,21 @@ export const BTC_TIMELOCK_BLOCKS = 24;
 // seller's refund must never open before the buyer's Bitcoin refund has.
 // Longer is always safe for the buyer; other wallets accept it as is.
 export const MAKER_MARS_TIMELOCK_BLOCKS = 480;
-export const MARS_MIN_CONFIRMATIONS = 2;
+// Marscoin confirmations the buyer waits for before paying Bitcoin, by the size
+// of the swap: the more Marscoin, the more a rewritten chain would be worth to
+// a seller. Bounds are inclusive and in whole MARS. Electrum-Mars uses the same
+// table; change both together.
+export const MARS_CONFIRMATION_TABLE = [
+  { upToMars: 1000, confirmations: 2 },
+  { upToMars: 10000, confirmations: 6 },
+  { upToMars: Infinity, confirmations: 12 },
+];
+const ZUBRINS_PER_MARS = 100000000;
+// An amount that is not a number gets the strictest row.
+export function marsConfirmationsFor(marsAmount) {
+  const row = MARS_CONFIRMATION_TABLE.find(item => marsAmount <= item.upToMars * ZUBRINS_PER_MARS);
+  return (row || MARS_CONFIRMATION_TABLE[MARS_CONFIRMATION_TABLE.length - 1]).confirmations;
+}
 export const MARS_BLOCK_SECONDS = 123;
 export const BTC_BLOCK_SECONDS = 600;
 // Pessimistic drift: Marscoin blocks arriving faster, Bitcoin blocks slower.
@@ -19,15 +33,24 @@ export const BTC_BLOCK_SECONDS = 600;
 const MARS_FAST = 0.5;
 const BTC_SLOW = 1.25;
 export const MIN_REFUND_GAP_SECONDS = 3600;
-export const MIN_BTC_WINDOW_SECONDS = 7200;
+// The buyer may start paying only while at least this many Bitcoin blocks
+// remain before the buyer's refund opens. The seller collects only with
+// MAKER_CLAIM_MARGIN_BLOCKS to spare and refuses acceptances with fewer than
+// sixteen left, and a payment needs time to confirm: one sent later would
+// simply unwind, and the buyer would wait hours for the refund.
+export const MIN_BTC_PAY_BLOCKS = 16;
 // Fixed by the protocol: both clients deduct it from the Marscoin contract.
 export const MARS_SPEND_FEE = 100000;
-// Virtual size of a one-input contract spend, rounded up.
+// Virtual size of a one-input contract spend, rounded up. Measured on this
+// app's own transactions: a Bitcoin refund is 127 vB and a claim with its
+// 32-byte secret 136 vB, both paying a native segwit address; 139 and 148 vB
+// to a script-hash address. Electrum-Mars uses 200, the size of its own spends.
 export const BTC_SPEND_VBYTES = 150;
 export const DUST = 546;
 // A maker claims Bitcoin only when the claim can confirm before the taker's
-// refund opens: the claim reveals the secret.
-export const MAKER_CLAIM_MARGIN_BLOCKS = 3;
+// refund opens: the claim reveals the secret. Twelve blocks (about two hours)
+// leave room for a run of slow blocks or a fee spike; three did not.
+export const MAKER_CLAIM_MARGIN_BLOCKS = 12;
 // Confirmations of the taker's Bitcoin before a maker reveals the secret.
 export const MAKER_BTC_CONFIRMATIONS = 2;
 
@@ -52,7 +75,7 @@ export function refundOrderProblem(heights) {
 
 export function btcWindowProblem({ btcHeight, btcLocktime }) {
   if (!height(btcHeight) || !height(btcLocktime)) return 'The current Bitcoin block height is unavailable.';
-  if ((btcLocktime - btcHeight) * BTC_BLOCK_SECONDS < MIN_BTC_WINDOW_SECONDS) {
+  if (btcLocktime - btcHeight < MIN_BTC_PAY_BLOCKS) {
     return 'Too little time is left to pay Bitcoin safely.';
   }
   return null;

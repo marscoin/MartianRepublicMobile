@@ -410,6 +410,7 @@ useFocusEffect(
   useFocusEffect(
     useCallback(() => {
       LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      setChangeAddress(null);
       setDumb(v => !v);
     }, []),
   );
@@ -430,10 +431,10 @@ useFocusEffect(
   };
 
   const getChangeAddressAsync = async () => {
-    if (changeAddress) return changeAddress;
-    const change = WatchOnlyWallet.type === wallet.type && !wallet.isHd()
-      ? wallet.getAddress()
-      : await wallet.getChangeAddressAsync();
+    const change =
+      WatchOnlyWallet.type === wallet.type && !wallet.isHd()
+        ? wallet.getAddress()
+        : await wallet.getChangeAddressAsync();
     await saveToDisk();
     setChangeAddress(change);
     return change;

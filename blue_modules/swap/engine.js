@@ -17,6 +17,7 @@ import * as bitcoin from 'bitcoinjs-lib';
 import {
   BTC_NETWORK,
   MARS_NETWORK,
+  buildClaimTemplate,
   buildClaimTx,
   buildHtlcScript,
   buildRefundTx,
@@ -27,15 +28,15 @@ import {
   outputsPaying,
   spendsOutpoint,
 } from './htlc';
-import { verifyHeaderChain } from './mars-headers';
+import { MARS_CHECKPOINT, MIN_WORK_PER_CONFIRMATION, chainWork, headerId, verifyHeaderChain } from './mars-headers';
 import {
   BTC_SPEND_VBYTES,
   BTC_TIMELOCK_BLOCKS,
   DUST,
-  MARS_MIN_CONFIRMATIONS,
   MARS_SPEND_FEE,
   btcFeeProblem,
   btcWindowProblem,
+  marsConfirmationsFor,
   rankOffers,
   refundOrderProblem,
 } from './safety';
@@ -66,9 +67,28 @@ const WATCH_INTERVAL_SECONDS = 600;
 const REFUND_BUMP = 1.5;
 // Fee levels of the refunds given to the watchtower, as multiples of the going rate.
 const WATCH_FEE_STEPS = [1, 2, 4];
+// A lock is checked block by block up to the tip. A swap's whole payment
+// window is a few hundred Marscoin blocks at most; a deeper lock is not this swap's.
+const MAX_LOCK_HEADERS = 500;
 
 const buffer = value => Buffer.from(value, 'hex');
 const UNCLAIMED_MESSAGE = 'The Marscoin could not be claimed before its deadline. Contact the Republic with this swap record.';
+const sats = value => `${String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} sats`;
+
+// How a swap that ends before payment left the Bitcoin side. A payment of less
+// than the agreed amount (from another wallet, say) cannot complete the swap,
+// but it is in the contract all the same: the app returns it to its Bitcoin
+// wallet once the time lock allows, while it still watches the swap.
+function bitcoinOutcome(swap, fundings) {
+  const stranded = fundings.filter(item => item.visible && !item.spent);
+  if (!stranded.length) return 'No Bitcoin was sent.';
+  const total = stranded.reduce((sum, item) => sum + item.value, 0);
+  return (
+    `${sats(total)} ${stranded.length === 1 ? 'was' : 'were'} paid into this swap’s Bitcoin contract, less than the ` +
+    `${sats(swap.btcAmount)} agreed, so the swap could not go ahead. That Bitcoin is not lost: it comes back to this ` +
+    `app’s Bitcoin wallet after the time lock at Bitcoin block ${swap.btcLocktime}. Open the app after then, within two weeks, to collect it.`
+  );
+}
 
 export function swapContracts(swap) {
   const hash160 = buffer(swap.paymentHash);
@@ -79,7 +99,17 @@ export function swapContracts(swap) {
   return { hash160, mars, btc, marsOutput: htlcOutputScript(mars), btcOutput: htlcOutputScript(btc) };
 }
 
-export function createSwapEngine({ chain, btc, store, swapKey, now, randomId, wallet = null, verifyHeaders = verifyHeaderChain }) {
+export function createSwapEngine({
+  chain,
+  btc,
+  store,
+  swapKey,
+  now,
+  randomId,
+  wallet = null,
+  verifyHeaders = verifyHeaderChain,
+  checkpoint = MARS_CHECKPOINT,
+}) {
   const seconds = () => Math.floor(now() / 1000);
 
   async function save(swap, patch) {
@@ -189,61 +219,112 @@ export function createSwapEngine({ chain, btc, store, swapKey, now, randomId, wa
   // ---- Verifying the maker's Marscoin lock --------------------------------
 
   // The explorer's independent view of the lock: right script, right value,
-  // enough confirmations.
-  async function secondNodeConfirms(funding, contracts) {
+  // enough confirmations for the size of the swap.
+  async function secondNodeConfirms(swap, funding, contracts) {
     const second = await chain.explorerOutput(funding.txid, funding.vout);
     return (
       second.scriptHex === contracts.marsOutput.toString('hex') &&
       second.value === funding.value &&
-      second.confirmations >= MARS_MIN_CONFIRMATIONS
+      second.confirmations >= marsConfirmationsFor(swap.marsAmount)
     );
+  }
+
+  // Whether the relay and the second node both have the hard-coded checkpoint
+  // block: true, false, or null when either could not be asked.
+  let checkpointConfirmed = false;
+  async function onCheckpointChain() {
+    if (checkpointConfirmed) return true;
+    try {
+      const [relay, node] = await Promise.all([chain.header(checkpoint.height).then(headerId), chain.explorerBlockHash(checkpoint.height)]);
+      checkpointConfirmed = relay === checkpoint.hash && node === checkpoint.hash;
+      return checkpointConfirmed;
+    } catch {
+      return null;
+    }
+  }
+
+  // The blocks from the one holding a lock up to the relay's tip, or why they
+  // cannot be accepted yet. Each must carry real proof of work and build on
+  // the one before, so a server cannot invent them; together they must carry
+  // the work of the real chain for as many confirmations as the swap needs; and
+  // the last must be the block the second node has at that height, so the run
+  // really ends at the tip rather than on a side branch.
+  async function confirmingChain(lockHeight, required) {
+    const onChain = await onCheckpointChain();
+    if (onChain === false) return { waiting: 'The swap relay is not on the Marscoin chain. The lock cannot be verified.' };
+    if (onChain === null) return { waiting: 'The Marscoin lock could not be verified yet.' };
+    const tip = await chain.tipHeight();
+    const count = tip - lockHeight + 1;
+    if (count < required) return { waiting: `Marscoin lock seen. Waiting for confirmation (${Math.max(count, 0)} of ${required}).` };
+    if (count > MAX_LOCK_HEADERS) return { waiting: 'The Marscoin lock is too old to verify.' };
+    const hexes = [];
+    for (let height = lockHeight; height <= tip; height++) hexes.push(await chain.header(height));
+    let headers;
+    try {
+      headers = verifyHeaders(hexes);
+    } catch {
+      return { waiting: 'The Marscoin lock could not be verified yet.' };
+    }
+    if (chainWork(headers) < required * MIN_WORK_PER_CONFIRMATION) {
+      return {
+        waiting: 'Marscoin lock confirmed, but mining on the Marscoin network is light right now. Waiting for a few more blocks.',
+      };
+    }
+    let tipId = null;
+    try {
+      tipId = await chain.explorerBlockHash(tip);
+    } catch {
+      /* The second node has not reached this block yet, or is unreachable. */
+    }
+    if (tipId !== headers[headers.length - 1].id) return { waiting: 'Waiting for a second Marscoin node to confirm the lock.' };
+    return { headers };
   }
 
   // Returns the funding outpoint once every check passes, otherwise a short
   // reason. Nothing from the relay is trusted: the contract address is rebuilt
   // locally, the transaction is parsed locally and must hash to its ID, its
-  // inclusion is checked with a merkle branch against proof-of-work-verified
-  // headers, and a separate full node must
-  // show the same output with enough confirmations.
+  // inclusion is checked with a merkle branch against the first of a run of
+  // proof-of-work-verified headers that reaches the tip (confirmingChain), and
+  // a separate full node must show the same output with enough confirmations.
   async function verifyMarsLock(swap, contracts, marsHeight) {
     const candidates = (await chain.unspent(contracts.marsOutput)).filter(utxo => utxo.value >= swap.marsAmount);
     if (!candidates.length) return { waiting: 'Waiting for the seller to lock Marscoin.', lock: { seen: false, confirmations: 0 } };
+    // Bigger swaps wait for more blocks.
+    const required = marsConfirmationsFor(swap.marsAmount);
     let waiting = 'The Marscoin lock could not be verified yet.';
     // How far the best candidate has come, for showing progress.
     let lock = { seen: true, confirmations: 0 };
     for (const utxo of candidates) {
       const confirmations = utxo.height > 0 ? marsHeight - utxo.height + 1 : 0;
-      if (confirmations < MARS_MIN_CONFIRMATIONS) {
-        waiting = `Marscoin lock seen. Waiting for confirmation (${Math.max(confirmations, 0)} of ${MARS_MIN_CONFIRMATIONS}).`;
+      if (confirmations < required) {
+        waiting = `Marscoin lock seen. Waiting for confirmation (${Math.max(confirmations, 0)} of ${required}).`;
         if (confirmations > lock.confirmations) lock = { seen: true, confirmations };
         continue;
       }
+      // No lock for a swap made today can sit at or below the checkpoint.
+      if (utxo.height <= checkpoint.height) continue;
       const hex = await chain.transactionHex(utxo.txid);
       const output = outputsPaying(hex, contracts.marsOutput).find(out => out.txid === utxo.txid && out.vout === utxo.vout);
       if (!output || output.value !== utxo.value) continue;
-      // The block holding the lock, and the blocks confirming it, must carry
-      // real proof of work and build on one another. A server cannot invent
-      // them; it would have to mine them.
-      const hexes = [];
-      for (let height = utxo.height; height < utxo.height + MARS_MIN_CONFIRMATIONS; height++) hexes.push(await chain.header(height));
-      let headers;
-      try {
-        headers = verifyHeaders(hexes);
-      } catch {
+      const confirming = await confirmingChain(utxo.height, required);
+      if (confirming.waiting) {
+        waiting = confirming.waiting;
+        lock = { seen: true, confirmations: required };
         continue;
       }
+      const { headers } = confirming;
       const proof = await chain.merkle(utxo.txid, utxo.height);
       if (merkleRoot(utxo.txid, proof.branch, proof.position) !== headers[0].merkleRoot) continue;
       const funding = { txid: utxo.txid, vout: utxo.vout, value: output.value, height: utxo.height };
       let confirmed = false;
       try {
-        confirmed = await secondNodeConfirms(funding, contracts);
+        confirmed = await secondNodeConfirms(swap, funding, contracts);
       } catch {
         /* The second node does not know it yet, or is unreachable. */
       }
       if (!confirmed) {
         waiting = 'Waiting for a second Marscoin node to confirm the lock.';
-        lock = { seen: true, confirmations: MARS_MIN_CONFIRMATIONS };
+        lock = { seen: true, confirmations: required };
         continue;
       }
       return { funding };
@@ -443,13 +524,12 @@ export function createSwapEngine({ chain, btc, store, swapKey, now, randomId, wa
         if (!refunds.some(item => item.txid === refund.txid)) refunds.push(refund);
       }
       if (!offered.length) return;
-      const claim = buildClaimTx({
+      const claim = buildClaimTemplate({
         script: contracts.mars,
         txid: swap.marsFunding.txid,
         vout: swap.marsFunding.vout,
         value: swap.marsFunding.value,
         fee: MARS_SPEND_FEE,
-        preimage: Buffer.alloc(32), // placeholder; the signature does not cover it
         privkey: swapKey(swap.keyIndex),
         destination: swap.marsDestination,
         network: MARS_NETWORK,
@@ -573,13 +653,9 @@ export function createSwapEngine({ chain, btc, store, swapKey, now, randomId, wa
         return save(swap, { error: 'Sending your Bitcoin payment to the network.' });
       }
       if (window) {
-        return save(swap, {
-          state: SwapState.FAILED,
-          error:
-            swap.state === SwapState.READY_TO_PAY
-              ? 'The time to pay safely ran out. No Bitcoin was sent.'
-              : 'The seller did not lock Marscoin in time. No Bitcoin was sent.',
-        });
+        const reason =
+          swap.state === SwapState.READY_TO_PAY ? 'The time to pay safely ran out.' : 'The seller did not lock Marscoin in time.';
+        return save(swap, { state: SwapState.FAILED, error: `${reason} ${bitcoinOutcome(swap, contract.fundings)}` });
       }
       if (swap.state === SwapState.WAITING_MARS) {
         let agreed;
@@ -655,7 +731,7 @@ export function createSwapEngine({ chain, btc, store, swapKey, now, randomId, wa
     const locked = (await chain.unspent(contracts.marsOutput)).some(
       utxo => utxo.txid === swap.marsFunding.txid && utxo.vout === swap.marsFunding.vout,
     );
-    const confirmed = locked && (await secondNodeConfirms(swap.marsFunding, contracts).catch(() => false));
+    const confirmed = locked && (await secondNodeConfirms(swap, swap.marsFunding, contracts).catch(() => false));
     if (!confirmed) throw new Error('The Marscoin lock could not be confirmed just now. No Bitcoin was sent.');
     const contract = await readBtcContract(swap, contracts);
     if (contract.fundings.some(item => item.value >= swap.btcAmount)) throw new Error('This swap has already been paid.');
@@ -690,7 +766,7 @@ export function createSwapEngine({ chain, btc, store, swapKey, now, randomId, wa
     if (!UNPAID.includes(swap.state) || swap.btcPayment) throw new Error('This swap can no longer be cancelled.');
     const contract = await readBtcContract(swap, swapContracts(swap));
     if (contract.fundings.some(item => item.value >= swap.btcAmount)) throw new Error('Bitcoin has already been sent for this swap.');
-    return save(swap, { state: SwapState.FAILED, error: 'Cancelled before payment. No Bitcoin was sent.' });
+    return save(swap, { state: SwapState.FAILED, error: `Cancelled before payment. ${bitcoinOutcome(swap, contract.fundings)}` });
   }
 
   // Advance every swap. One failing swap does not stop the others.

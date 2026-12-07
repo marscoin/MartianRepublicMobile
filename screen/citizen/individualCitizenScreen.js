@@ -1,162 +1,176 @@
-import { getCivicToken } from '../../blue_modules/civic-api';
-import React, { useEffect, useContext ,useState, useRef, useReducer} from 'react';
-import { ScrollView, Platform,ActivityIndicator, Dimensions, Image, StyleSheet, View, Text, TouchableOpacity, I18nManager, FlatList, StatusBar } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { ScrollView, Dimensions, Image, Linking, StyleSheet, View, Text, TouchableOpacity } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { Icon } from 'react-native-elements';
-import { BlueStorageContext } from '../../blue_modules/storage-context';
-import { requestCameraAuthorization } from '../../helpers/scan-qr';
-import { useTheme } from '../../components/themes';
-import LinearGradient from 'react-native-linear-gradient';
-import { BlueText, BlueSpacing20, BluePrivateBalance } from '../../BlueComponents';
-import { LightningLdkWallet, MultisigHDWallet, LightningCustodianWallet } from '../../class';
 import axios from 'axios';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Video from 'react-native-video';
 import Clipboard from '@react-native-clipboard/clipboard';
 import Snackbar from 'react-native-snackbar';
 
 const windowWidth = Dimensions.get('window').width;
-const windowHeight = Dimensions.get('window').height;
 
+const ADDRESS = /^M[1-9A-HJ-NP-Za-km-z]{25,34}$/;
+const httpsLink = link => (typeof link === 'string' && link.trim().startsWith('https://') ? link.trim() : null);
+const text = value => (typeof value === 'string' && value.trim() ? value.trim() : null);
+
+// A citizen's or applicant's public profile. Opened with a person from the
+// citizens lists, or with only their civic address (Public Square, the
+// endorsement screen); what the Republic has on record now fills in the rest.
 const IndividualCitizenScreen = () => {
     const navigation = useNavigation();
-    const { colors } = useTheme();
     const route = useRoute();
-    const person = route.params.person;
+    const person = route.params?.person ?? { address: route.params?.address };
+    const address = person?.address;
 
-   
-    const [userData, setUserData] = useState('');
-    const [videoAvailable, setVideoAvailable] = useState(true);
+    const [userData, setUserData] = useState({});
     const [videoError, setVideoError] = useState(false);
-    const imageLoadError = useRef({});
 
-    const copyToClipboard = (text) => {
-        Clipboard.setString(text);
+    const copyToClipboard = (value) => {
+        Clipboard.setString(value);
 
         Snackbar.show({
-          text: `${text} copied to clipboard!`,
+          text: `${value} copied to clipboard!`,
           duration: Snackbar.LENGTH_SHORT,
           numberOfLines: 5
         });
     };
-    
-    async function fetchPersonDetails() {
-       const token = await getCivicToken();
-        const response = await axios.get(`https://martianrepublic.org/api/citizen/${person.address}`, {
-        }, {
-        headers: {'Authorization': `Bearer ${token}`}
-      })
-
-        setUserData(response.data)
-    }
 
     useEffect(() => {
-        fetchPersonDetails()
-    }, []);  
+        let active = true;
+        if (ADDRESS.test(address || '')) {
+            axios
+                .get(`https://martianrepublic.org/api/citizen/${encodeURIComponent(address)}`, { timeout: 10000 })
+                .then(response => {
+                    if (active) setUserData(response?.data || {});
+                })
+                .catch(() => {
+                    // Shown with what came with the person.
+                });
+        }
+        return () => {
+            active = false;
+        };
+    }, [address]);
 
-    // useEffect(() => {
-    //     if (!person.user.citizen.liveness_link) {
-    //       setVideoAvailable(false); // Automatically set to unavailable if link is empty
-    //     }
-    //   }, [person.user.citizen.liveness_link]);
-      
+    // The Republic's record now, else what came with the person.
+    const citizen = userData.citizen || person?.user?.citizen || person?.citizen || {};
+    const photo = httpsLink(citizen.avatar_link);
+    const video = httpsLink(citizen.liveness_link);
+    const fullName = [text(citizen.firstname), text(citizen.lastname)].filter(Boolean).join(' ') || text(person?.user?.fullname);
+    const shownName = text(citizen.displayname);
+    const displayName = shownName && shownName !== fullName ? shownName : null;
+    const isCitizen = person?.user?.profile?.citizen === 1 || userData.profile?.isCitizen === 1;
+    const activity = Array.isArray(userData.activity) ? userData.activity : [];
+    const since = person?.mined || activity.find(item => item?.tag === (isCitizen ? 'CT' : 'GP') && item?.mined)?.mined;
+    const sinceDate = since ? new Date(String(since).replace(' ', 'T')) : null;
+    const endorsements = person?.user?.profile?.endorse_cnt;
+    const applicationLink = text(person?.embedded_link);
+    const bio = text(citizen.shortbio);
+
   return (
-    <SafeAreaView style={{flex: 1, marginBottom:-80}}> 
-        {/* ////margin -80 sticks screen to the tabbar///// */}
-        <TouchableOpacity 
-          style={{flexDirection:'row', justifyContent:'space-between', marginVertical: 20, marginLeft: 20}}
+    <SafeAreaView style={styles.screen}>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          style={styles.back}
           onPress={()=>navigation.goBack()}
         >
-          <Icon name="chevron-left" size={20} type="font-awesome-5" color={'white'} />
+          <Icon name="chevron-left" size={20} type="font-awesome-5" color="white" />
         </TouchableOpacity>
         <View style={styles.root}>
-            <ScrollView 
+            <ScrollView
                 style={styles.root}
                 showsVerticalScrollIndicator={false}
-                contentContainerStyle={{ paddingBottom: 100 }}
+                contentContainerStyle={styles.scrollContent}
             >
-                {userData.citizen && userData.citizen.avatar_link &&
-                    <Image
-                        source={ !userData.citizen.avatar_link? require('../../img/genericprofile.png'):{ uri: userData.citizen.avatar_link }}
-                        style={styles.profileImage} 
-                    />
+                {photo ?
+                    <Image source={{ uri: photo }} style={styles.profileImage} testID="ProfilePhoto" />
+                :
+                    <View style={[styles.profileImage, styles.noPhoto]} testID="ProfileNoPhoto">
+                        <Icon name="camera-off" type="feather" size={32} color="#8A8A8E" />
+                        <Text style={styles.placeholderText}>NO PHOTO</Text>
+                    </View>
                 }
 
-                {userData.citizen && userData.citizen.firstname && userData.citizen.lastname &&
-                    <Text numberOfLines={2} style={styles.citizenName}>{userData.citizen.firstname} {userData.citizen.lastname}</Text>
+                {fullName &&
+                    <Text numberOfLines={2} style={styles.citizenName}>{fullName}</Text>
                 }
-                {userData.citizen && userData.citizen.displayname &&
-                    <Text numberOfLines={2} style={styles.displayname}>{userData.citizen.displayname}</Text>
+                {displayName &&
+                    <Text numberOfLines={2} style={styles.displayname}>{displayName}</Text>
                 }
 
                 <Text numberOfLines={1} style={styles.header}>Civic address</Text>
-                <TouchableOpacity style={styles.txtCont} onLongPress={() => copyToClipboard(person.address)}>
-                    <Text numberOfLines={2} style={styles.txt}>{person.address} </Text>
+                <TouchableOpacity style={styles.txtCont} onLongPress={() => address && copyToClipboard(address)}>
+                    <Text numberOfLines={2} style={styles.txt}>{address || 'Unknown'} </Text>
                 </TouchableOpacity>
 
-                {person.user && 
+                {sinceDate && !Number.isNaN(sinceDate.getTime()) &&
                 <>
                     <Text numberOfLines={1} style={styles.header}>
-                        {person.user.profile.citizen === 1 ? 'MCR Citizen since' : 'MCR Public since'}
+                        {isCitizen ? 'MCR Citizen since' : 'MCR Public since'}
                     </Text>
                     <View style={styles.txtCont}>
-                        <Text numberOfLines={2} style={styles.txt}>{new Date(person.mined).toLocaleDateString()} </Text>
+                        <Text numberOfLines={2} style={styles.txt}>{sinceDate.toLocaleDateString()} </Text>
                     </View>
                 </>
                 }
 
-                {person.user && person.user.profile && typeof person.user.profile.endorse_cnt !== 'undefined' &&
+                {typeof endorsements !== 'undefined' && endorsements !== null &&
                 <>
                     <Text numberOfLines={1} style={styles.header}>Endorsements</Text>
                     <View style={styles.txtCont}>
-                    <Text numberOfLines={1} style={styles.txt}>{person.user.profile.endorse_cnt}</Text>
+                    <Text numberOfLines={1} style={styles.txt}>{endorsements}</Text>
                     </View>
                 </>
                 }
 
-                {userData.citizen && userData.citizen.shortbio &&
+                {bio &&
                 <>
                 <Text numberOfLines={1} style={styles.header}>Short Bio </Text>
                 <View style={styles.txtCont} >
-                    <Text numberOfLines={50} style={styles.txt}>{userData.citizen.shortbio} </Text>
+                    <Text numberOfLines={50} style={styles.txt}>{bio} </Text>
                 </View>
                 </>}
 
+                {applicationLink &&
+                <>
                 <Text numberOfLines={2} style={styles.header}>IPFS application link </Text>
-                <TouchableOpacity style={styles.txtCont} onLongPress={() => copyToClipboard(person.embedded_link)}>
-                    <Text numberOfLines={3} style={styles.txt}>{person.embedded_link} </Text>
+                <TouchableOpacity style={styles.txtCont} onLongPress={() => copyToClipboard(applicationLink)}>
+                    <Text numberOfLines={3} style={styles.txt}>{applicationLink} </Text>
                 </TouchableOpacity>
+                </>}
 
                 <Text numberOfLines={2} style={styles.header}>Liveness Video Proof </Text>
 
-                {person.user && person.user.citizen !== null && person.user.citizen.liveness_link && !videoError ?
+                {video && !videoError ?
                     <Video
-                        source={{ uri: person.user.citizen.liveness_link }}
+                        source={{ uri: video }}
                         style={styles.videoPlayer}
                         resizeMode='contain'
                         paused={true}
                         controls={true}
-                        onError={(e) => {
-
-                            if (e.error.domain === "NSURLErrorDomain" && e.error.code === -1008) {
-                            setVideoError(true); // Set video error state to true if the resource is unavailable
-                            }
-                        }}
+                        onError={() => setVideoError(true)}
+                        testID="ProfileVideo"
                     />
                 :
                     <View style={styles.videoPlaceholder}>
                         <Text style={styles.placeholderText}>VIDEO UNAVAILABLE</Text>
                     </View>
                 }
-                {person.user && person.user.citizen !== null && person.user.citizen.liveness_link &&
+                {video &&
                 <>
+                    {/* The in-app player cannot play every format (iOS has no WebM): the browser can. */}
+                    <TouchableOpacity accessibilityRole="button" style={styles.openVideo} onPress={() => Linking.openURL(video).catch(() => {})} testID="ProfileOpenVideo">
+                        <Icon name="external-link" type="feather" size={16} color="#FF7400" />
+                        <Text style={styles.openVideoText}>Open video</Text>
+                    </TouchableOpacity>
                     <Text numberOfLines={1} style={styles.header}>Video link </Text>
-                    <TouchableOpacity style={styles.txtCont} onLongPress={() => copyToClipboard(person.user.citizen.liveness_link)}>
-                        <Text numberOfLines={3} style={styles.txt}>{person.user.citizen.liveness_link} </Text>
+                    <TouchableOpacity style={styles.txtCont} onLongPress={() => copyToClipboard(video)}>
+                        <Text numberOfLines={3} style={styles.txt}>{video} </Text>
                     </TouchableOpacity>
                 </>}
-                
+
             </ScrollView>
         </View>
     </SafeAreaView>
@@ -167,14 +181,10 @@ const styles = StyleSheet.create({
     root: {
         flex:1,
     },
-    center: {
-        marginTop: 20,
-        height:80,
-        flexDirection:'row',
-        marginHorizontal: 16,
-        justifyContent:'center',
-        alignItems:'center'
-    },
+    // marginBottom -80 sticks the screen to the tab bar.
+    screen: { flex: 1, marginBottom: -80 },
+    back: { flexDirection: 'row', justifyContent: 'space-between', marginVertical: 20, marginLeft: 20 },
+    scrollContent: { paddingBottom: 100 },
     profileImage: {
         width: windowWidth * 0.9,
         height: windowWidth * 0.7,
@@ -231,6 +241,26 @@ const styles = StyleSheet.create({
         height: 160,
         alignSelf: 'center',
         marginTop: 20
+    },
+    openVideo: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        alignSelf: 'center',
+        gap: 8,
+        marginTop: 14,
+        paddingVertical: 8,
+        paddingHorizontal: 14,
+    },
+    openVideoText: {
+        color: '#FF7400',
+        fontSize: 16,
+        fontFamily: 'ChakraPetch-Regular',
+    },
+    noPhoto: {
+        backgroundColor: '#2F2D2B',
+        justifyContent: 'center',
+        alignItems: 'center',
+        gap: 10,
     },
     videoPlaceholder: {
         width: 240,

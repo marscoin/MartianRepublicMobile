@@ -38,7 +38,7 @@ const bitcoin = require('bitcoinjs-lib');
 
 const Confirm = () => {
   const navigation = useNavigation();
-  const { wallets, fetchAndSaveWalletTransactions, isElectrumDisabled } = useContext(BlueStorageContext);
+  const { wallets, fetchAndSaveWalletTransactions, saveToDisk, isElectrumDisabled } = useContext(BlueStorageContext);
   const [isBiometricUseCapableAndEnabled, setIsBiometricUseCapableAndEnabled] = useState(false);
   const { params } = useRoute();
   const { recipients = [], walletID, fee, memo, tx, satoshiPerByte, psbt } = params;
@@ -156,6 +156,9 @@ const Confirm = () => {
     const result = await wallet.broadcastTx(transaction);
     if (!result) {
       throw new Error(loc.errors.broadcast);
+    }
+    if (typeof saveToDisk === 'function') {
+      await saveToDisk();
     }
 
     return result;

@@ -1,6 +1,7 @@
 // Wording for swap amounts and progress, kept apart from the screens so it can
 // be checked without rendering anything.
 import { SwapState } from './engine';
+import { btcWindowProblem, marsConfirmationsFor } from './safety';
 
 const group = digits => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
@@ -34,13 +35,15 @@ function parts(swap) {
   switch (swap.state) {
     case SwapState.ACCEPTING:
       return [['Reserving the offer with the swap relay', false]];
-    case SwapState.WAITING_MARS:
+    case SwapState.WAITING_MARS: {
+      const required = marsConfirmationsFor(swap.marsAmount);
       return [
         ['Seller locks the Marscoin for you', lock.seen],
         ['First confirmation on the Marscoin chain', lock.confirmations >= 1],
-        ['Second confirmation', lock.confirmations >= 2],
-        ['Checked against a second, independent node', false],
+        [required === 2 ? 'Second confirmation' : `${required} confirmations for a swap this size`, lock.confirmations >= required],
+        ['Checked against the mined blocks and a second node', false],
       ];
+    }
     case SwapState.READY_TO_PAY:
       return [
         ['Marscoin lock verified', true],
@@ -146,6 +149,20 @@ export function describeSwap(swap) {
     default:
       return { ...base, step: 0, tone: 'ended', title: 'Swap ended', body: swap.error || 'This swap ended before any payment.' };
   }
+}
+
+// Whether a payment may still be started: only while enough Bitcoin blocks
+// remain before the buyer's refund opens. Unknown heights count as closed.
+export const payWindowOpen = (swap, btcHeight) => !btcWindowProblem({ btcHeight, btcLocktime: swap.btcLocktime });
+
+// Whether the app may be closed while a paid swap finishes. Only once the
+// watchtower has confirmed it holds the swap's signed transactions; until then
+// the phone itself must claim the Marscoin or recover the Bitcoin.
+export function closingAdvice(swap) {
+  if (swap.state !== SwapState.BTC_SENT && swap.state !== SwapState.CLAIMING) return null;
+  return swap.watch
+    ? 'You can close the app. Opening it now and then shows progress and adds a second safeguard.'
+    : 'Open the app now and then until the swap completes. It claims your Marscoin, or recovers your Bitcoin, while it is open.';
 }
 
 // "about 3 h 40 min" until a block height, from an average block time.

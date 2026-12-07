@@ -134,6 +134,8 @@ import BtcWallet from './screen/swap/BtcWallet';
 import SwapMaker from './screen/swap/SwapMaker';
 import NetworkLive from './screen/network/NetworkLive';
 import FindOlderFunds from './screen/wallets/FindOlderFunds';
+import MoveWallet from './screen/wallets/MoveWallet';
+import ApproveMove from './screen/citizen/ApproveMove';
 import { SwapBanner, SwapWatcher } from './screen/swap/SwapUi';
 import OnboardingIntro from './screen/onboarding/OnboardingIntro';
 import OnboardingWords from './screen/onboarding/OnboardingWords';
@@ -150,6 +152,7 @@ const SquareRoot = () => {
     <SquareStack.Navigator screenOptions={{ headerShown: false }}>
       <SquareStack.Screen name="PublicSquare" component={PublicSquare} />
       <SquareStack.Screen name="ProposalDetail" component={ProposalDetail} />
+      <SquareStack.Screen name="ApproveMove" component={ApproveMove} options={{headerShown: false}} />
       <SquareStack.Screen name="Proposals" component={ProposalsScreen} />
       <SquareStack.Screen name="Ballot" component={Ballot} />
       <SquareStack.Screen name="ForumScreen" component={ForumScreen} />
@@ -364,6 +367,7 @@ const CitizenRoot = () => {
       <CitizenStack.Screen name="EndorseSuccessScreen" component={EndorseSuccessScreen} options={NavigationDefaultOptions} />
       <CitizenStack.Screen name="Proposals" component={ProposalsScreen} options={{headerShown: false}} />
       <CitizenStack.Screen name="ProposalDetail" component={ProposalDetail} options={{headerShown: false}} />
+      <CitizenStack.Screen name="ApproveMove" component={ApproveMove} options={{headerShown: false}} />
       <CitizenStack.Screen name="PublicSquare" component={PublicSquare} options={{headerShown: false}} />
       <CitizenStack.Screen name="Ballot" component={Ballot} options={{headerShown: false}} />
       <CitizenStack.Screen name="SwapHome" component={SwapHome} options={{headerShown: false}} />
@@ -372,6 +376,7 @@ const CitizenRoot = () => {
       <CitizenStack.Screen name="SwapMaker" component={SwapMaker} options={{headerShown: false}} />
       <CitizenStack.Screen name="NetworkLive" component={NetworkLive} options={{headerShown: false}} />
       <CitizenStack.Screen name="FindOlderFunds" component={FindOlderFunds} options={{headerShown: false}} />
+      <CitizenStack.Screen name="MoveWallet" component={MoveWallet} options={{headerShown: false}} />
     </CitizenStack.Navigator>
   );
 };
@@ -400,6 +405,7 @@ const WalletsRoot = () => {
       <WalletsStack.Screen name="SwapMaker" component={SwapMaker} options={{headerShown: false}} />
       <WalletsStack.Screen name="NetworkLive" component={NetworkLive} options={{headerShown: false}} />
       <WalletsStack.Screen name="FindOlderFunds" component={FindOlderFunds} options={{headerShown: false}} />
+      <WalletsStack.Screen name="MoveWallet" component={MoveWallet} options={{headerShown: false}} />
       <WalletsStack.Screen name="LdkOpenChannel" component={LdkOpenChannel} options={LdkOpenChannel.navigationOptions(theme)} />
       <WalletsStack.Screen name="LdkInfo" component={LdkInfo} options={LdkInfo.navigationOptions(theme)} />
       <WalletsStack.Screen name="WalletDetails" component={WalletDetails} options={WalletDetails.navigationOptions(theme)} />

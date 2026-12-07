@@ -1,6 +1,7 @@
 import { marsAlert } from '../../components/MarsDialog';
 import { readCitizenshipDraft, saveCitizenshipDraft, ipfsURL } from '../../blue_modules/citizenship-draft';
 import { getCivicToken } from '../../blue_modules/civic-api';
+import { fetchApplicationStatus, sentBackDraftChanges, sentBackMessage } from '../../blue_modules/application-status';
 import React, { useEffect, useState, useRef, useContext } from 'react';
 import { Platform, SafeAreaView, ScrollView, StyleSheet, View, TouchableWithoutFeedback, ActivityIndicator, Keyboard, Text,Image, KeyboardAvoidingView, TouchableOpacity, TextInput, I18nManager, Modal } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -36,6 +37,8 @@ const JoinGeneralPublicApplicationScreen = () => {
   const {wallets} = useContext(BlueStorageContext);
   const [loading, setLoading] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
+  // Sent back by a citizen: { part, reason }, from Home's card or from the Republic.
+  const [sentBack, setSentBack] = useState(route.params?.sentBack || null);
   const civicAddress = wallets.find(wallet => wallet.civic)?._getExternalAddressByIndex(0);
   const isIOS = (Platform.OS === 'ios');
 
@@ -94,18 +97,27 @@ const JoinGeneralPublicApplicationScreen = () => {
         setVideoIPFS(liveness_link);
       }
     }
+    return response.data;
   }
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      let server = null;
       try {
-        await fetchUser();
+        server = await fetchUser();
       } catch {
         // A saved local draft remains useful while the service is unavailable.
       }
       try {
-        const draft = await readCitizenshipDraft(civicAddress);
+        let draft = await readCitizenshipDraft(civicAddress);
+        // A photo or video the Republic no longer has was sent back: it is
+        // taken again, and the application published anew.
+        const changes = server ? sentBackDraftChanges(draft, server.citizen || {}) : null;
+        if (changes) {
+          await saveCitizenshipDraft(civicAddress, changes).catch(() => {});
+          draft = { ...draft, ...changes };
+        }
         if (cancelled) return;
         if (draft.firstName !== undefined) setFirstName(draft.firstName);
         if (draft.lastName !== undefined) setLastName(draft.lastName);
@@ -119,6 +131,19 @@ const JoinGeneralPublicApplicationScreen = () => {
     })().catch(() => marsAlert('Application draft', 'Your saved progress could not be loaded.'));
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [civicAddress]);
+
+  useEffect(() => {
+    let cancelled = false;
+    getCivicToken()
+      .then(token => fetchApplicationStatus({ token, get: axios.get }))
+      .then(status => {
+        if (!cancelled) setSentBack(status);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [civicAddress]);
 
   useEffect(() => {
@@ -290,6 +315,16 @@ const JoinGeneralPublicApplicationScreen = () => {
               <Text style={{fontFamily: fonts.regular.fontFamily, marginLeft: 20,color: 'white', fontSize: 20,}}>APPLICATION</Text>
               <Text style={[styles.buttonText, {alignSelf: 'flex-end', marginRight: 20,fontSize: 16}]}>1/3</Text>
             </View>
+            {sentBack && (
+              <View style={sentBackStyles.note} testID="ApplicationSentBackNote">
+                <Text style={sentBackStyles.text}>{sentBackMessage(sentBack)}</Text>
+                <Text style={sentBackStyles.hint}>
+                  {sentBack.part === 'video'
+                    ? 'Your details and photo are kept. Tap Next step to record your video again.'
+                    : 'Tap the camera below to take a new photo, then continue.'}
+                </Text>
+              </View>
+            )}
 
             <View style={{ marginTop: 30, marginHorizontal: 20 }}>
                 <Text style={styles.medText}>First Name *</Text>
@@ -386,6 +421,22 @@ const JoinGeneralPublicApplicationScreen = () => {
     </SafeAreaView>
   );
 };
+
+// What a citizen sent back, above the form.
+const sentBackStyles = StyleSheet.create({
+  note: {
+    marginTop: 24,
+    marginHorizontal: 20,
+    padding: 16,
+    gap: 8,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#FF7400',
+    backgroundColor: '#1a1a1a',
+  },
+  text: { color: 'white', fontSize: 16, lineHeight: 22, fontFamily: 'ChakraPetch-SemiBold' },
+  hint: { color: '#B7B1AC', fontSize: 14, lineHeight: 20, fontFamily: 'ChakraPetch-Regular' },
+});
 
 const getStyles = (colors, fonts) => StyleSheet.create({
   root: {

@@ -4,6 +4,9 @@ import { Marscoin } from '../../blue_modules/constants';
 import { MarsElectrumWallet } from '../../screen/wallets/mars-wallet';
 import {
   LOGIN_MAX_AGE_S,
+  LOGIN_UNVERIFIED_WARNING,
+  fetchRepublicLoginInfo,
+  loginRequestLine,
   parseRepublicLogin,
   republicLoginMessage,
   republicLoginRoute,
@@ -110,5 +113,45 @@ describe('Signing in on martianrepublic.org with the phone', () => {
     const late = jest.fn();
     expect(await submitRepublicLogin({ wallet: civicWallet(), login, post: late, now: at(700) })).toEqual({ outcome: 'expired' });
     expect(late).not.toHaveBeenCalled();
+  });
+
+  describe('saying which browser asked, before signing', () => {
+    const login = () => parseRepublicLogin(code);
+    const now = at(150);
+    const open = { browser: 'Chrome on Linux', requested_at: new Date(at(0)).toISOString(), expires_at: new Date(at(600)).toISOString() };
+
+    it('asks the website about this code only, without signing anything', async () => {
+      const get = jest.fn(async () => ({ status: 200, data: open }));
+      const info = await fetchRepublicLoginInfo({ login: login(), get, now });
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(get.mock.calls[0][0]).toBe(`https://martianrepublic.org/api/qrlogin/info?sid=${sid}`);
+      expect(get.mock.calls[0][1].timeout).toBeGreaterThan(0);
+      expect(info).toEqual({ browser: 'Chrome on Linux', requestedAt: at(0), expiresAt: at(600) });
+      expect(loginRequestLine(info, now)).toBe('Requested by Chrome on Linux, 2 min ago');
+      expect(loginRequestLine(info, at(20))).toBe('Requested by Chrome on Linux, just now');
+    });
+
+    it('has nothing to show when the code is not open, the site cannot be reached, or the answer is odd', async () => {
+      const notOpen = Object.assign(new Error('Request failed with status code 404'), { response: { status: 404 } });
+      const answers = [
+        async () => Promise.reject(notOpen),
+        async () => Promise.reject(new Error('Network Error')),
+        async () => ({ status: 200, data: 'Chrome on Linux' }),
+        async () => ({ status: 200, data: { ...open, browser: '   ' } }),
+        async () => ({ status: 200, data: { ...open, requested_at: 'yesterday' } }),
+        async () => ({ status: 200, data: { ...open, expires_at: new Date(at(100)).toISOString() } }), // already expired
+        async () => ({ status: 204, data: open }),
+      ];
+      for (const get of answers) expect(await fetchRepublicLoginInfo({ login: login(), get, now })).toBeNull();
+      expect(LOGIN_UNVERIFIED_WARNING).toBe('Only approve if you are signing in on martianrepublic.org yourself right now.');
+    });
+
+    it('shows the browser name as plain, short text', async () => {
+      const sneaky = { ...open, browser: 'Chrome\u202e xuniL no\n\u200bSafari' + ' and more'.repeat(20) };
+      const info = await fetchRepublicLoginInfo({ login: login(), get: async () => ({ status: 200, data: sneaky }), now });
+      expect(info.browser).not.toMatch(/[\u202e\u200b\n]/);
+      expect(info.browser.startsWith('Chrome xuniL no Safari')).toBe(true);
+      expect(info.browser.length).toBeLessThanOrEqual(60);
+    });
   });
 });

@@ -194,6 +194,25 @@ describe('Swap screens', () => {
     expect(mockNavigate).toHaveBeenCalledWith('SwapDetail', { swapId: 's1' });
   });
 
+  it('promises the app can be closed only once the watchtower has the swap', async () => {
+    const tree = await render(SwapHome);
+    await act(async () => tree.root.findAll(node => node.props.title === 'Swap' && node.props.onPress)[0].props.onPress());
+    const body = Alert.alert.mock.calls[0][1];
+    expect(body).not.toMatch(/completes even if your phone is off/);
+    expect(body).toMatch(/Until the swap screen says the watchtower has it, open the app now and then/);
+
+    mockSwaps = [swap(SwapState.BTC_SENT)];
+    let output = text(await render(SwapHome));
+    expect(output).not.toContain('You can close the app');
+    expect(output).toContain('Open the app now and then until the swap completes');
+
+    mockSwaps = [swap(SwapState.BTC_SENT, { watch: { id: 'f'.repeat(64), registeredAt: 1794000000 } })];
+    output = text(await render(SwapHome));
+    expect(output).toContain('You can close the app');
+    mockParams = { swapId: 's1' };
+    expect(text(await render(SwapDetail))).toContain('You can close the app');
+  });
+
   it('blocks a second swap while one is in progress and reports load failures', async () => {
     mockSwaps = [swap(SwapState.WAITING_MARS)];
     mockEngine.listOffers.mockRejectedValue(new Error('Unable to reach the Marscoin swap relay. Check your connection and try again.'));
@@ -253,6 +272,49 @@ describe('Swap screens', () => {
     expect(output).toContain('70.499 MARS');
     expect(output.includes('from this wallet')).toBe(state === SwapState.READY_TO_PAY);
     expect(output.includes('Cancel swap')).toBe([SwapState.ACCEPTING, SwapState.WAITING_MARS, SwapState.READY_TO_PAY].includes(state));
+  });
+
+  it('lists Bitcoin that reached the contract on the receipt, even when the swap could not use it', async () => {
+    mockParams = { swapId: 's1' };
+    const txid = 'ef'.repeat(32);
+    mockSwaps = [
+      swap(SwapState.FAILED, {
+        error: 'The time to pay safely ran out. 5,244 sats was paid…',
+        btcFundings: [{ txid, vout: 0, value: 5244 }],
+      }),
+    ];
+    const output = text(await render(SwapDetail));
+    expect(output).toContain('Bitcoin paid into the contract');
+    expect(output).not.toContain('Nothing has been sent yet.');
+    mockSwaps = [swap(SwapState.FAILED, { btcFundings: [] })];
+    expect(text(await render(SwapDetail))).toContain('Nothing has been sent yet.');
+  });
+
+  it('says how many Marscoin confirmations the pay button waits for', async () => {
+    mockParams = { swapId: 's1' };
+    mockSwaps = [swap(SwapState.WAITING_MARS)];
+    expect(text(await render(SwapDetail))).toContain('lock has 2 confirmations');
+    mockSwaps = [swap(SwapState.WAITING_MARS, { marsAmount: 20000 * 100000000 })];
+    expect(text(await render(SwapDetail))).toContain('lock has 12 confirmations');
+  });
+
+  it('stops offering the payment and its address once fewer than sixteen Bitcoin blocks remain', async () => {
+    const { esplora } = require('../../blue_modules/swap');
+    mockParams = { swapId: 's1' };
+    mockSwaps = [swap(SwapState.READY_TO_PAY)]; // refund opens at block 975030
+    esplora.tipHeight.mockResolvedValueOnce(975014);
+    let tree = await render(SwapDetail);
+    expect(text(tree)).toContain('from this wallet');
+    await act(async () => tree.root.findAll(node => node.props.title === 'Pay from another Bitcoin wallet')[0].props.onPress());
+    expect(text(tree)).toContain('bc1qvacw248n8qjszvjkxm27ctt4eq5aqamdvagvh7grjjcp978rugzqaf0g7k');
+
+    esplora.tipHeight.mockResolvedValueOnce(975015);
+    tree = await render(SwapDetail);
+    const output = text(tree);
+    expect(output).not.toContain('from this wallet');
+    expect(tree.root.findAll(node => node.props.title === 'Pay from another Bitcoin wallet')).toHaveLength(0);
+    expect(output).not.toContain('bc1qvacw248n8qjszvjkxm27ctt4eq5aqamdvagvh7grjjcp978rugzqaf0g7k');
+    expect(output).toContain('The time to pay safely has run out');
   });
 
   it('shows the network fee, pays only after confirmation, and explains a shortfall', async () => {

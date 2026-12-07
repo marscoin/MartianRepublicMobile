@@ -9,6 +9,7 @@ import {
   RefreshControl,
   Image,
   Dimensions,
+  Linking,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -50,6 +51,55 @@ const shortAddr = (addr) => {
 };
 
 // ─── Post Card (X.com style) ───────────────────────────────────
+// What an on-chain record says, in a few words.
+const RECORD_TEXT = {
+  GP: 'applied to join the Republic',
+  CT: 'became a citizen',
+  ED: 'endorsed a newcomer',
+  PR: 'launched a proposal',
+  SP: 'signed a post',
+  LB: 'wrote a logbook entry',
+  MV: 'asked to move their civic identity',
+  MA: 'approved an identity move',
+  MX: 'objected to an identity move',
+};
+const recordText = item =>
+  item.tag === 'MV' && String(item.message || '').startsWith('Move applied') ? 'moved their civic identity' : RECORD_TEXT[item.tag];
+const recordName = item => {
+  const citizen = item.user?.citizen;
+  const full = citizen ? `${citizen.firstname || ''} ${citizen.lastname || ''}`.trim() : '';
+  return full || item.user?.fullname || 'A citizen';
+};
+
+// A civic record from the chain: who did what, and in which block.
+const RecordCard = ({ item, onPress }) => (
+  <TouchableOpacity style={styles.postCard} onPress={onPress} activeOpacity={0.7} testID={`Record-${item.tag}`}>
+    <View style={styles.postRow}>
+      {typeof item.profile_image === 'string' && item.profile_image.startsWith('https://') ? (
+        <Image source={{ uri: item.profile_image }} style={[styles.avatar, styles.avatarPlaceholder]} />
+      ) : (
+        <View style={[styles.avatar, styles.avatarPlaceholder]}>
+          <MaterialCommunityIcons name="account" size={20} color="#666" />
+        </View>
+      )}
+      <View style={styles.postContent}>
+        <View style={styles.postHeader}>
+          <Text style={styles.postName} numberOfLines={1}>
+            {recordName(item)}
+          </Text>
+          <Text style={styles.postDot}>·</Text>
+          <Text style={styles.postTime}>{timeAgo(item.mined || item.created_at)}</Text>
+        </View>
+        <Text style={styles.postBody}>{recordText(item)}</Text>
+        <View style={styles.postHeader}>
+          <MaterialCommunityIcons name="link-variant" size={13} color="#FF7400" />
+          <Text style={styles.postHandle}> ON CHAIN{item.blockid ? ` · BLOCK ${Number(item.blockid).toLocaleString('en-US')}` : ''}</Text>
+        </View>
+      </View>
+    </View>
+  </TouchableOpacity>
+);
+
 const PostCard = ({ item, onPress, onProfile, type }) => {
   const isSigned = !!item.txid;
   const isProposal = type === 'proposal';
@@ -198,9 +248,10 @@ const PublicSquare = () => {
       const headers = t ? { Authorization: `Bearer ${t}` } : {};
 
       // Fetch forum threads (Public Square category = 1) and proposals in parallel
-      const [forumRes, proposalsRes] = await Promise.all([
+      const [forumRes, proposalsRes, chainRes] = await Promise.all([
         axios.get(`${API_BASE}/forum/category/1/threads`, { headers }).catch(() => ({ data: [] })),
         axios.get(`${API_BASE}/congress/proposals?per_page=10`).catch(() => ({ data: { data: [] } })),
+        axios.get(`${API_BASE}/feed`).catch(() => ({ data: { data: [] } })),
       ]);
 
       // The API answers { threads: [...] }; without a session it redirects to a
@@ -218,9 +269,13 @@ const PublicSquare = () => {
         _sortDate: new Date(p.created_at),
       }));
 
+      // Civic records the Republic's tracker has seen on the chain.
+      const records = (Array.isArray(chainRes.data?.data) ? chainRes.data.data : [])
+        .filter(r => r && r.mined && RECORD_TEXT[r.tag])
+        .map(r => ({ ...r, id: `record-${r.id}`, _type: 'record', _sortDate: new Date(r.mined) }));
+
       // Merge and sort by date
-      const merged = [...threads, ...proposals]
-        .sort((a, b) => b._sortDate - a._sortDate);
+      const merged = [...threads, ...proposals, ...records].sort((a, b) => b._sortDate - a._sortDate);
 
       setFeedData(merged);
     } catch (e) {
@@ -274,14 +329,20 @@ const PublicSquare = () => {
     navigation.navigate('IndividualCitizenScreen', { address: item.address || item.public_address });
   };
 
-  const renderFeedItem = ({ item }) => (
-    <PostCard
-      item={item}
-      type={item._type}
-      onPress={() => onPressPost(item)}
-      onProfile={() => onPressCitizen(item)}
-    />
-  );
+  const onPressRecord = item => {
+    const txid = /^[0-9a-f]{64}$/.test(item.txid || '') ? item.txid : null;
+    const vote = ['MA', 'MX'].includes(item.tag) && /^[0-9a-f]{64}$/.test(item.message || '');
+    const request = item.tag === 'MV' ? txid : vote ? item.message : null;
+    if (request) navigation.navigate('ApproveMove', { txid: request });
+    else if (txid) Linking.openURL(`https://explore.marscoin.org/tx/${txid}`);
+  };
+
+  const renderFeedItem = ({ item }) =>
+    item._type === 'record' ? (
+      <RecordCard item={item} onPress={() => onPressRecord(item)} />
+    ) : (
+      <PostCard item={item} type={item._type} onPress={() => onPressPost(item)} onProfile={() => onPressCitizen(item)} />
+    );
 
   const renderCongressItem = ({ item }) => (
     <PostCard

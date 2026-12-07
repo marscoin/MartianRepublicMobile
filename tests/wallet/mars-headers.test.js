@@ -1,7 +1,11 @@
 import {
+  MARS_CHECKPOINT,
   MIN_DIFFICULTY,
+  MIN_WORK_PER_CONFIRMATION,
   assertHeaderWork,
   bitsToTarget,
+  chainWork,
+  headerId,
   parseHeader,
   targetDifficulty,
   verifyHeaderChain,
@@ -32,6 +36,37 @@ describe('Marscoin proof of work', () => {
       expect(MIN_DIFFICULTY).toBeLessThan(50000);
     }
     expect(headers[1].previous.equals(headers[0].hash)).toBe(true);
+  });
+
+  it('names each verified block by its hash and the difficulty it was mined at', () => {
+    const headers = verifyHeaderChain(real);
+    // Block 3598231 as explore.marscoin.org shows it.
+    expect(headers[0].id).toBe('cd97a90109cc5083e560793bc0421def5cb352bbf83d7e4f48f4132f0d46b5ba');
+    expect(headerId(real[0])).toBe(headers[0].id);
+    expect(headers[3].id).toBe('ffec44a2e27d9bf7d0d6f44b086096baef02e90fd4285106c3e397469feb202d');
+    expect(chainWork(headers)).toBeCloseTo(headers.reduce((sum, header) => sum + targetDifficulty(bitsToTarget(header.bits)), 0));
+    // Four real blocks carry far more than four confirmations' worth of required work.
+    expect(chainWork(headers)).toBeGreaterThan(4 * MIN_WORK_PER_CONFIRMATION);
+    expect(() => headerId('00')).toThrow('Invalid block header');
+  });
+
+  it('hard-codes a real, mined block as its checkpoint', () => {
+    const checkpoint = require('./fixtures/mars-checkpoint.json');
+    // The header as electrum.marscoin.org served it on 2026-11-30.
+    expect(MARS_CHECKPOINT).toEqual({ height: checkpoint.height, hash: checkpoint.hash });
+    const [header] = verifyHeaderChain([checkpoint.header]);
+    expect(header.id).toBe(MARS_CHECKPOINT.hash);
+    expect(header.auxpow).not.toBeNull();
+    expect(header.difficulty).toBeGreaterThan(MIN_WORK_PER_CONFIRMATION);
+    expect(MARS_CHECKPOINT.height).toBeGreaterThan(Number(heights[heights.length - 1]));
+  });
+
+  it('accepts the lowest-difficulty real blocks one by one, but asks for real work in total', () => {
+    // The lowest block between 2026-10-29 and 2026-11-30 claimed 4,970; the old
+    // floor of 8,000 refused 174 real blocks in that month.
+    expect(MIN_DIFFICULTY).toBeLessThan(4970);
+    // Two confirmations now need five times the work two blocks at the old floor carried.
+    expect(2 * MIN_WORK_PER_CONFIRMATION).toBeGreaterThanOrEqual(5 * 2 * 8000);
   });
 
   it('rejects a header whose contents were altered after mining', () => {

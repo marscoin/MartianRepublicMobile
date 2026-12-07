@@ -15,11 +15,12 @@ export default function startMarsImport(importText, askPassphrase, _searchAccoun
     }
     if (stopped) return { cancelled: true, stopped, wallets: [] };
 
-    // A civic identity stays at index zero even after the receive address moves.
-    wallet._address = wallet._getExternalAddressByIndex(0);
     onProgress('Connecting to Marscoin');
     await wallet.fetchBalance();
     if (stopped) return { cancelled: true, stopped, wallets: [] };
+
+    // A civic identity stays at index zero even after the receive address moves.
+    wallet._address = wallet._getExternalAddressByIndex(0);
 
     onWallet(wallet);
     return { cancelled: false, stopped, wallets: [wallet] };
