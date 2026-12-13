@@ -3,6 +3,7 @@ import { hasUnfinishedMakerSwaps, hasUnfinishedSwaps } from '../../blue_modules/
 import { isOlderFundsWallet } from '../../blue_modules/older-funds';
 import { sweepFeeRate } from '../../blue_modules/older-funds-flow';
 import { CIVIC_FEE_RESERVE, buildCivicSavingsSweep, planCivicSavingsSweep } from '../../blue_modules/civic-savings';
+import { buildPQMigrationBatches, getPQMigrationStatus, planPQMigrationSweep } from '../../blue_modules/mars-pq-migration';
 import { formatMars } from '../../blue_modules/swap/present';
 import React, { useEffect, useState, useCallback, useContext, useRef, useMemo, useLayoutEffect } from 'react';
 import {
@@ -61,6 +62,7 @@ const WalletDetails = (navigation) => {
   const { walletID } = useRoute().params;
   const [isLoading, setIsLoading] = useState(false);
   const [isSweepingCivic, setIsSweepingCivic] = useState(false);
+  const [isMigratingPQ, setIsMigratingPQ] = useState(false);
   const [backdoorPressed, setBackdoorPressed] = useState(0);
   const [backdoorBip47Pressed, setBackdoorBip47Pressed] = useState(0);
   const wallet = useRef(wallets.find(w => w.getID() === walletID)).current;
@@ -296,6 +298,88 @@ const WalletDetails = (navigation) => {
       marsAlert('Move balance off exposed civic address', err?.message || 'Unable to prepare sweep. Please try again.');
     } finally {
       setIsSweepingCivic(false);
+    }
+  };
+
+  const onUpgradeToQuantumSafePressed = async () => {
+    if (isMigratingPQ) return;
+    setIsMigratingPQ(true);
+    try {
+      await MARSConnection.waitTillConnected();
+      const tipHeight = MARSConnection.getVerifiedBlockheight();
+      await wallet.fetchBalance();
+      await wallet.fetchUtxo();
+      const status = getPQMigrationStatus({ wallet, tipHeight, utxos: wallet.getUtxo() });
+      if (!status.migrationEnabled) {
+        const rem = status.blocksUntilActivation != null ? `${status.blocksUntilActivation.toLocaleString()} blocks remaining` : 'not yet active';
+        marsAlert(
+          'Quantum-Safe Upgrade Scheduled',
+          `Post-quantum (mars1z...) addresses activate at block ${status.activationHeight.toLocaleString()} ` +
+            `(+${status.reorgMargin} block safety margin).\n\nCurrent verified height: ${tipHeight.toLocaleString()} (${rem}).`,
+        );
+        return;
+      }
+      if (status.phase === 'migrated') {
+        marsAlert('Already Quantum-Safe', 'All spendable coins in this wallet are already held in quantum-safe mars1z... addresses.');
+        return;
+      }
+      const feeRate = await sweepFeeRate();
+      const plan = await planPQMigrationSweep({
+        wallet,
+        utxos: wallet.getUtxo(),
+        feeRate,
+        tipHeight,
+        mode: 'all',
+        keepCivicReserve: true,
+      });
+      await saveToDisk();
+      const reserveNote =
+        plan.totalCivicReservedSats > 0
+          ? `\n${formatMars(plan.totalCivicReservedSats)} stays on your civic identity address for future fees.`
+          : '';
+      marsAlert(
+        'Upgrade to Quantum-Safe (mars1z…)',
+        `Sweep ${formatMars(plan.totalOutputSats)} across ${plan.batches.length} transaction(s) into fresh quantum-safe P2WPQH (SLH-DSA) addresses?` +
+          `${reserveNote}\nNetwork fee: ${formatMars(plan.totalFeeSats)}.`,
+        [
+          { text: loc._.cancel, style: 'cancel', onPress: () => {} },
+          {
+            text: 'Upgrade Now',
+            style: 'default',
+            onPress: async () => {
+              setIsMigratingPQ(true);
+              try {
+                if (await Biometric.isBiometricUseCapableAndEnabled()) {
+                  if (!(await Biometric.unlockWithBiometrics())) return;
+                }
+                const built = await buildPQMigrationBatches({ wallet, plan });
+                const txids = [];
+                for (const item of built) {
+                  if (!(await wallet.broadcastTx(item.txHex))) {
+                    throw new Error(loc.errors.broadcast);
+                  }
+                  txids.push(item.txid);
+                }
+                await saveToDisk();
+                triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
+                marsAlert(
+                  'Quantum-Safe Upgrade Complete',
+                  `Moved ${formatMars(plan.totalOutputSats)} to fresh mars1z… addresses.\n\nTransaction(s):\n${txids.join('\n')}`,
+                );
+              } catch (err) {
+                triggerHapticFeedback(HapticFeedbackTypes.NotificationError);
+                marsAlert('Quantum-Safe Upgrade Failed', err?.message || 'Could not complete quantum-safe migration.');
+              } finally {
+                setIsMigratingPQ(false);
+              }
+            },
+          },
+        ],
+      );
+    } catch (err) {
+      marsAlert('Upgrade to Quantum-Safe', err?.message || 'Unable to prepare quantum-safe upgrade.');
+    } finally {
+      setIsMigratingPQ(false);
     }
   };
 
@@ -687,6 +771,15 @@ const WalletDetails = (navigation) => {
                   note="Keep 0.01 MARS of fee dust on your civic identity address and sweep the rest to a fresh unused address in this wallet."
                   onPress={onSweepCivicSavingsPressed}
                   testID="SweepCivicSavings"
+                />
+              )}
+              {isOlderFundsWallet(wallet) && (
+                <DetailAction
+                  icon="lock"
+                  title={isMigratingPQ ? 'Preparing quantum-safe upgrade…' : 'Upgrade to Quantum-Safe (mars1z…)'}
+                  note="Sweep legacy coins into native post-quantum P2WPQH (SLH-DSA) addresses once block 3,642,000 activates."
+                  onPress={onUpgradeToQuantumSafePressed}
+                  testID="UpgradeQuantumSafe"
                 />
               )}
               {isOlderFundsWallet(wallet) && (

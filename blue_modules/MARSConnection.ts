@@ -8,6 +8,7 @@ import { isTorCapable } from "./environment";
 import { Marscoin } from "./constants";
 import { assertMarsMainnet, defaultMarsElectrumPeer, selectMarsElectrumPeer } from "./mars-electrum-peer";
 import { MarsNetworkError, SEND_INTERRUPTED, createElectrumLink, guarded, isConnectionFailure } from "./mars-electrum-link";
+const { marsAddressToOutputScript } = require("./mars-pq");
 const bitcoin = require("bitcoinjs-lib");
 const ElectrumClient = require("electrum-client");
 const reverse = require("buffer-reverse");
@@ -196,7 +197,7 @@ module.exports.getBalanceByAddress = async function (address) {
     console.log("NO MAIN CLIENT :(");
     throw new Error("Electrum client is not connected");
   }
-  const script = bitcoin.address.toOutputScript(address, Marscoin.mainnet); // HERE
+  const script = marsAddressToOutputScript(address, Marscoin.mainnet); // HERE
   const hash = bitcoin.crypto.sha256(script);
   const reversedHash = Buffer.from(reverse(hash));
   const balance = await mainClient.blockchainScripthash_getBalance(
@@ -229,7 +230,7 @@ module.exports.getSecondsSinceLastRequest = function () {
  */
 module.exports.getTransactionsByAddress = async function (address) {
   if (!mainClient || !mainConnected) throw new Error("Electrum client is not connected");
-  const script = bitcoin.address.toOutputScript(address, Marscoin.mainnet);
+  const script = marsAddressToOutputScript(address, Marscoin.mainnet);
   const hash = bitcoin.crypto.sha256(script);
   const reversedHash = Buffer.from(reverse(hash));
   const history = await mainClient.blockchainScripthash_getHistory(
@@ -307,7 +308,7 @@ module.exports.multiGetBalanceByAddress = async function (
     const scripthashes = [];
     const scripthash2addr = {};
     for (const addr of chunk) {
-      const script = bitcoin.address.toOutputScript(addr, Marscoin.mainnet);
+      const script = marsAddressToOutputScript(addr, Marscoin.mainnet);
       const hash = bitcoin.crypto.sha256(script);
       let reversedHash = Buffer.from(reverse(hash));
       reversedHash = reversedHash.toString("hex");
@@ -368,7 +369,7 @@ module.exports.multiGetUtxoByAddress = async function (addresses, batchsize) {
     const scripthashes = [];
     const scripthash2addr = {};
     for (const addr of chunk) {
-      const script = bitcoin.address.toOutputScript(addr, Marscoin.mainnet);
+      const script = marsAddressToOutputScript(addr, Marscoin.mainnet);
       const hash = bitcoin.crypto.sha256(script);
       let reversedHash = Buffer.from(reverse(hash));
       reversedHash = reversedHash.toString("hex");
@@ -412,7 +413,7 @@ module.exports.multiGetUtxoByAddress = async function (addresses, batchsize) {
  */
 module.exports.getMempoolTransactionsByAddress = async function (address) {
   if (!mainClient || !mainConnected) throw new Error("Electrum client is not connected");
-  const script = bitcoin.address.toOutputScript(address, Marscoin.mainnet);
+  const script = marsAddressToOutputScript(address, Marscoin.mainnet);
   const hash = bitcoin.crypto.sha256(script);
   const reversedHash = Buffer.from(reverse(hash));
   return mainClient.blockchainScripthash_getMempool(
@@ -436,7 +437,7 @@ module.exports.multiGetHistoryByAddress = async function (
     const scripthashes = [];
     const scripthash2addr = {};
     for (const addr of chunk) {
-      const script = bitcoin.address.toOutputScript(addr, Marscoin.mainnet);
+      const script = marsAddressToOutputScript(addr, Marscoin.mainnet);
       const hash = bitcoin.crypto.sha256(script);
       let reversedHash = Buffer.from(reverse(hash));
       reversedHash = reversedHash.toString("hex");
@@ -791,6 +792,20 @@ module.exports.broadcast = async function (hex) {
 module.exports.broadcastV2 = async function (hex) {
   if (!mainClient || !mainConnected) throw new Error("Electrum client is not connected");
   return mainClient.blockchainTransaction_broadcast(hex);
+};
+
+module.exports.getDeploymentInfo = async function () {
+  if (!mainClient || !mainConnected) throw new Error("Electrum client is not connected");
+  return mainClient.request("blockchain.deployment.info", []);
+};
+
+module.exports.getRescueCommitment = async function (aidHex) {
+  if (!mainClient || !mainConnected) throw new Error("Electrum client is not connected");
+  return mainClient.request("blockchain.rescue.get_commitment", [String(aidHex).toLowerCase()]);
+};
+
+module.exports.getVerifiedBlockheight = function () {
+  return typeof latestBlockheight === "number" && latestBlockheight > 0 ? latestBlockheight : 0;
 };
 
 module.exports.estimateCurrentBlockheight = function () {

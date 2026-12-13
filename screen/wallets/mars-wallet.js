@@ -14,6 +14,7 @@ const bip32Instance = BIP32Factory(ecc);
 
 const MARSConnection = require("../../blue_modules/MARSConnection");
 const { isExactCoinValue, marsToExactZubrins } = require("../../blue_modules/mars-coins");
+const pq = require("../../blue_modules/mars-pq");
 
 const bip39 = require("bip39");
 const coinSelect = require("coinselect");
@@ -21,6 +22,7 @@ const coinSelectSplit = require("coinselect/split");
 const bitcoin = require("bitcoinjs-lib");
 
 const seedCache = new WeakMap();
+const pqRootCache = new WeakMap();
 const changeAllocLocks = new WeakMap();
 const externalAllocLocks = new WeakMap();
 
@@ -66,6 +68,10 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     this._balances_by_external_index = {};
     this._balances_by_internal_index = {};
     this._address_to_wif_cache = {};
+    // Post-Quantum (v29.0 P2WPQH / mars1z...) public metadata only; zero PQ private keys persisted.
+    this._pq_addresses = {};
+    this._balances_by_pq_address = {};
+    this._pq_node_id = undefined;
 
     this.preferredBalanceUnit = BitcoinUnit.MARS;
     this.civic = false;
@@ -128,7 +134,7 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
       const tx = bitcoin.Transaction.fromHex(txhex);
       for (const output of tx.outs || []) {
         try {
-          const address = bitcoin.address.fromOutputScript(output.script, Marscoin.mainnet);
+          const address = pq.marsOutputScriptToAddress(output.script, Marscoin.mainnet);
           this._markInternalAddressUsed(address);
         } catch (_) {
           // Non-address outputs (e.g. OP_RETURN) cannot be internal change.
@@ -302,6 +308,102 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     this._balances_by_internal_index = {};
     this._txs_by_external_index = {};
     this._txs_by_internal_index = {};
+    this._pq_addresses = {};
+    this._balances_by_pq_address = {};
+    this._pq_node_id = undefined;
+    pqRootCache.delete(this);
+  }
+
+  // -------------------------------------------------------------------------
+  // Post-Quantum (v29.0 Stage 1: PQ HD v1 + P2WPQH mars1z...)
+  // -------------------------------------------------------------------------
+
+  isPQActive(tipHeight) {
+    const height =
+      Number.isInteger(tipHeight)
+        ? tipHeight
+        : typeof MARSConnection.getVerifiedBlockheight === 'function'
+          ? MARSConnection.getVerifiedBlockheight()
+          : 0;
+    return pq.isPQWalletSafe(height);
+  }
+
+  _getPQRootNode() {
+    const seed = this._getSeed();
+    const cached = pqRootCache.get(this);
+    if (cached && cached.seed.equals(seed)) return cached.root;
+    const root = pq.PQHDNode.fromSeed(seed);
+    this._pq_node_id = root.encodeNodeId();
+    pqRootCache.set(this, { seed, root });
+    return root;
+  }
+
+  isPQAddress(address) {
+    return Boolean(address && this._pq_addresses && this._pq_addresses[address]);
+  }
+
+  getAllPQAddresses({ change = null } = {}) {
+    if (!this._pq_addresses) return [];
+    return Object.entries(this._pq_addresses)
+      .filter(([, meta]) => change === null || Boolean(meta.change) === Boolean(change))
+      .sort((a, b) => (a[1].change - b[1].change) || (a[1].index - b[1].index))
+      .map(([addr]) => addr);
+  }
+
+  async getNewPQAddressAsync({ forChange = false, tipHeight, account = 0 } = {}) {
+    if (!this.isPQActive(tipHeight)) {
+      throw new Error(
+        `Post-quantum (mars1z...) addresses unlock after block ${pq.MAINNET_PQ_ACTIVATION_HEIGHT.toLocaleString()} (+${pq.MAINNET_PQ_REORG_MARGIN} block safety margin).`,
+      );
+    }
+    if (!this._pq_addresses) this._pq_addresses = {};
+    const changeInt = forChange ? 1 : 0;
+    const coinType = pq.PQ_COIN_TYPE_MAINNET;
+    const usedIndices = Object.values(this._pq_addresses)
+      .filter(m => m.change === changeInt && m.coinType === coinType && (m.account || 0) === account)
+      .map(m => m.index);
+    const nextIdx = usedIndices.length ? Math.max(...usedIndices) + 1 : 0;
+
+    const root = this._getPQRootNode();
+    const path = pq.pqKeyPath(coinType, account, forChange, nextIdx);
+    const { pk, address } = root.derivePath(path).deriveKeypair(pq.PARAM_SET_SLH_DSA_SHA2_128S, Marscoin.mainnet.bech32);
+    this._pq_addresses[address] = {
+      pubkey: pk.toString('hex'),
+      change: changeInt,
+      index: nextIdx,
+      coinType,
+      account,
+      paramSet: pq.PARAM_SET_SLH_DSA_SHA2_128S,
+    };
+    return address;
+  }
+
+  async getPQChangeAddressAsync({ tipHeight, account = 0 } = {}) {
+    if (!this.isPQActive(tipHeight)) {
+      throw new Error(
+        `Post-quantum (mars1z...) addresses unlock after block ${pq.MAINNET_PQ_ACTIVATION_HEIGHT.toLocaleString()} (+${pq.MAINNET_PQ_REORG_MARGIN} block safety margin).`,
+      );
+    }
+    const existing = this.getAllPQAddresses({ change: true });
+    for (const addr of existing) {
+      const bal = this._balances_by_pq_address && this._balances_by_pq_address[addr];
+      if (!bal || ((bal.c || 0) === 0 && (bal.u || 0) === 0)) {
+        return addr;
+      }
+    }
+    return this.getNewPQAddressAsync({ forChange: true, tipHeight, account });
+  }
+
+  _derivePQSignerForAddress(address) {
+    const meta = this._pq_addresses && this._pq_addresses[address];
+    if (!meta) throw new Error(`Could not find PQ metadata for ${address}`);
+    const root = this._getPQRootNode();
+    const path = pq.pqKeyPath(meta.coinType, meta.account || 0, Boolean(meta.change), meta.index);
+    const kp = root.derivePath(path).deriveKeypair(meta.paramSet || pq.PARAM_SET_SLH_DSA_SHA2_128S, Marscoin.mainnet.bech32);
+    if (kp.pk.toString('hex') !== meta.pubkey || kp.address !== address) {
+      throw new Error('Derived PQ keypair did not match stored wallet metadata');
+    }
+    return { pk: kp.pk, sk: kp.sk, paramSetId: meta.paramSet || pq.PARAM_SET_SLH_DSA_SHA2_128S };
   }
 
   setCivic() {
@@ -461,6 +563,9 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     for (const bal of Object.values(this._balances_by_internal_index)) {
       ret += bal.c;
     }
+    for (const bal of Object.values(this._balances_by_pq_address || {})) {
+      ret += bal.c || 0;
+    }
 
     return (
       ret +
@@ -555,6 +660,12 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
       addresses2fetch.push(this._getInternalAddressByIndex(c));
     }
 
+    // post-quantum (mars1z...) addresses
+    const pqAddrs = this.getAllPQAddresses();
+    for (const pqAddr of pqAddrs) {
+      addresses2fetch.push(pqAddr);
+    }
+
     const balances =
       await MARSConnection.multiGetBalanceByAddress(addresses2fetch);
     // console.log('balanceReturn');
@@ -610,20 +721,30 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
       }
     }
 
+    if (!this._balances_by_pq_address) this._balances_by_pq_address = {};
+    for (const pqAddr of pqAddrs) {
+      if (balances.addresses[pqAddr]) {
+        this._balances_by_pq_address[pqAddr] = {
+          c: balances.addresses[pqAddr].confirmed,
+          u: balances.addresses[pqAddr].unconfirmed,
+        };
+      }
+    }
+
     // checkReporting(this.getBalance(), BitcoinUnit.MARS);
 
     this._lastBalanceFetch = +new Date();
   }
 
   /**
-   * Validates any address, including legacy, p2sh and bech32
+   * Validates any address, including legacy, p2sh, bech32 v0, and bech32m P2WPQH (mars1z...)
    *
    * @param address
    * @returns {boolean}
    */
   isAddressValid(address) {
     try {
-      bitcoin.address.toOutputScript(address, Marscoin.mainnet);
+      pq.marsAddressToOutputScript(address, Marscoin.mainnet);
       return true;
     } catch (e) {
       return false;
@@ -677,6 +798,7 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
   weOwnAddress(address) {
     if (!address) return false;
     const cleanAddress = address;
+    if (this.isPQAddress(cleanAddress)) return true;
 
     for (let c = 0; c < this.next_free_address_index + this.gap_limit; c++) {
       if (this._getExternalAddressByIndex(c) === cleanAddress) return true;
@@ -889,6 +1011,13 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
       }
     }
 
+    // post-quantum (mars1z...) addresses with confirmed or unconfirmed balance
+    for (const [pqAddr, bal] of Object.entries(this._balances_by_pq_address || {})) {
+      if (bal && ((bal.c || 0) > 0 || (bal.u || 0) > 0)) {
+        addressess.push(pqAddr);
+      }
+    }
+
     // note: we could remove checks `.c` and `.u` to simplify code, but the resulting `addressess` array would be bigger, thus bigger batch
     // to fetch (or maybe even several fetches), which is not critical but undesirable.
     // anyway, result has `.confirmations` property for each utxo, so outside caller can easily filter out unconfirmed if he wants to
@@ -918,7 +1047,12 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
       u.txid = u.txId;
       u.hex = u.hex;
       u.amount = u.value;
-      u.wif = this._getWifForAddress(u.address);
+      if (pq.isP2WPQHAddress(u.address)) {
+        u.isPQ = true;
+        u.wif = null;
+      } else {
+        u.wif = this._getWifForAddress(u.address);
+      }
       if (!u.confirmations && u.height)
         u.confirmations =
           MARSConnection.estimateCurrentBlockheight() - u.height;
@@ -1472,9 +1606,9 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     sequence,
     skipSigning = false,
     masterFingerprint,
-    message = null
+    message = null,
+    pqOptions = {},
   ) {
-
     // Fee estimates and the preview already use atomic units (zubrins) per
     // byte. Keep those units through selection and signing.
     if (message) {
@@ -1485,22 +1619,53 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     }
 
     if (targets.length === 0) throw new Error("No destination provided");
-    const { inputs, outputs, fee } = this.coinselect(
-      utxos,
-      targets,
-      feeRate,
-      changeAddress
-    );
 
-    // console.log("\n\n --- UTXOs: " + JSON.stringify(utxos));
-    // console.log("\n--- Inputs: " + JSON.stringify(inputs));
-    // console.log("\n");
-    // console.log("--- Outputs: " + JSON.stringify(outputs));
-    // console.log("\n");
-    // console.log("--- Fee: " + fee);
-    // console.log("\n");
-    // console.log("--- Change Address: " + changeAddress);
-    // console.log("\n\n");
+    const hasPQInput = (utxos || []).some(u => u && pq.isP2WPQHAddress(u.address));
+    const hasPQTarget = (targets || []).some(
+      t => (t.address && pq.isP2WPQHAddress(t.address)) || (t.script && pq.isP2WPQHScript(t.script)),
+    );
+    const hasPQChange = pq.isP2WPQHAddress(changeAddress);
+
+    // Pre-activation safety guard (Core audit H2 / M2 parity): refuse creating or
+    // signing any P2WPQH inputs or outputs prior to H_pq (+6 block safety margin).
+    if ((hasPQInput || hasPQTarget || hasPQChange) && !this.isPQActive(pqOptions.tipHeight)) {
+      throw new Error(
+        `Post-quantum (mars1z...) transactions are disabled until witness v2 activates at block ${pq.MAINNET_PQ_ACTIVATION_HEIGHT.toLocaleString()} (+${pq.MAINNET_PQ_REORG_MARGIN} block safety margin).`,
+      );
+    }
+
+    // Mandatory quantum-safe change when spending any P2WPQH coin
+    if (hasPQInput && !pqOptions.exactSweep && !hasPQChange) {
+      throw new Error('Spending quantum-safe (mars1z...) coins requires a quantum-safe (mars1z...) change address.');
+    }
+
+    // Weight-aware P2WPQH spending path (pure PQ or mixed legacy + PQ inputs)
+    if (hasPQInput) {
+      return this._createPQTransaction(utxos, targets, feeRate, changeAddress, sequence, skipSigning);
+    }
+
+    let inputs, outputs, fee;
+    if (pqOptions.exactSweep) {
+      // Exact pre-planned sweep (e.g. legacy-to-mars1z migration batch)
+      for (const target of targets) {
+        if (!target.script && !this.isAddressValid(target.address)) {
+          throw new Error('The destination is not a valid Marscoin address.');
+        }
+      }
+      inputs = [...utxos];
+      outputs = targets.map(t => ({ ...t }));
+      const totalIn = inputs.reduce((s, u) => s + u.value, 0);
+      const totalOut = outputs.reduce((s, o) => s + o.value, 0);
+      fee = totalIn - totalOut;
+      if (fee < 0) throw new Error('Not enough balance');
+    } else {
+      ({ inputs, outputs, fee } = this.coinselect(
+        utxos,
+        targets,
+        feeRate,
+        changeAddress,
+      ));
+    }
 
     sequence = sequence || AbstractHDElectrumWallet.defaultRBFSequence;
     let psbt = new bitcoin.Psbt({ network: Marscoin.mainnet });
@@ -1509,7 +1674,7 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     const values = {};
     const hexes = [];
 
-    psbt.setVersion(1);
+    psbt.setVersion(hasPQTarget || hasPQChange ? 2 : 1);
 
     // The fee will be around 0.02 MARS
     // 5000 sat/v
@@ -1523,8 +1688,6 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
 
       let keyPair;
       if (!skipSigning) {
-        // maybe change keyPair gen to v2
-
         keyPair = bitcoin.ECPair.fromWIF(
           this._getWifForAddress(input.address),
           Marscoin.mainnet
@@ -1534,7 +1697,6 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
       values[c] = input.value;
 
       if (!skipSigning) {
-        // skiping signing related stuff
         if (!input.address || !this._getWifForAddress(input.address))
           throw new Error("Internal error: no address or WIF to sign input");
       }
@@ -1543,15 +1705,13 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
       if (masterFingerprint) {
         let masterFingerprintHex = Number(masterFingerprint).toString(16);
         if (masterFingerprintHex.length < 8)
-          masterFingerprintHex = "0" + masterFingerprintHex; // conversion without explicit zero might result in lost byte
+          masterFingerprintHex = "0" + masterFingerprintHex;
         const hexBuffer = Buffer.from(masterFingerprintHex, "hex");
         masterFingerprintBuffer = Buffer.from(hexBuffer).reverse();
       } else {
         masterFingerprintBuffer = Buffer.from([0x00, 0x00, 0x00, 0x00]);
       }
 
-      // this is not correct fingerprint, as we dont know real fingerprint - we got zpub with 84/0, but fingerpting
-      // should be from root. basically, fingerprint should be provided from outside  by user when importing zpub
       psbt = this._addPsbtInput(
         psbt,
         input,
@@ -1563,23 +1723,19 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
 
     });
 
-    // Succesfully creates inputs but outputs are invalid
-
     outputs.forEach(output => {
       if (output.script) {
         psbt.addOutput({ script: output.script, value: output.value });
       } else {
-        // Coin selection leaves the change output's destination unspecified.
         if (!output.address) output.address = changeAddress;
-        psbt.addOutput({ address: output.address, value: output.value });
+        // Pass explicit scriptPubKey so Bech32m witness v2 (mars1z...) works on bitcoinjs-lib v5
+        const script = pq.marsAddressToOutputScript(output.address, Marscoin.mainnet);
+        psbt.addOutput({ script, value: output.value });
       }
     });
 
     if (!skipSigning) {
-      // skiping signing related stuff
-
       for (let cc = 0; cc < c; cc++) {
-
         psbt.signInput(cc, keypairs[cc]);
       }
     }
@@ -1590,6 +1746,134 @@ export class MarsElectrumWallet extends HDLegacyP2PKHWallet {
     }
 
     return { tx, inputs, outputs, fee, psbt };
+  }
+
+  /**
+   * Build and sign a version-2 SegWit transaction spending P2WPQH (SLH-DSA-SHA2-128s)
+   * inputs (and optionally mixed legacy P2PKH inputs) with exact ~8,061 WU/input
+   * weight accounting and mandatory PQ change.
+   */
+  async _createPQTransaction(utxos, targets, feeRate, changeAddress, sequence, skipSigning = false) {
+    if (!this.isAddressValid(changeAddress)) throw new Error('A valid Marscoin change address is required.');
+    if (!Number.isFinite(feeRate) || feeRate < 1) throw new Error('Enter a valid fee rate in zubrins per byte.');
+    for (const target of targets) {
+      if (!target.script && !this.isAddressValid(target.address)) {
+        throw new Error('The destination is not a valid Marscoin address.');
+      }
+    }
+    if (utxos.some(u => !Number.isSafeInteger(u.value) || u.value <= 0)) {
+      throw new Error('Refresh the wallet before sending.');
+    }
+
+    const rate = Math.ceil(feeRate);
+    const seq = sequence || AbstractHDElectrumWallet.defaultRBFSequence;
+    const inputWeightOf = u => (pq.isP2WPQHAddress(u.address) ? pq.P2WPQH_INPUT_WEIGHT_EST : 148 * 4);
+    const outputWeightOf = o => {
+      const spk = o.script ? Buffer.from(o.script) : pq.marsAddressToOutputScript(o.address, Marscoin.mainnet);
+      return (8 + 1 + spk.length) * 4;
+    };
+
+    const spendMax = targets.some(t => !('value' in t));
+    const fixedOutTotal = targets.reduce((s, t) => s + (Number.isSafeInteger(t.value) ? t.value : 0), 0);
+    const baseOutWeight = targets.reduce((s, t) => s + outputWeightOf(t), 0);
+    const changeOutWeight = outputWeightOf({ address: changeAddress });
+    const pqDust = pq.p2wpqhEconomicDustSats(rate * 1000);
+
+    // Select inputs (largest first for minimal SLH-DSA witness overhead)
+    const sorted = [...utxos].sort((a, b) => b.value - a.value);
+    const selected = [];
+    let selectedVal = 0;
+    let selectedInWeight = 0;
+
+    if (spendMax) {
+      for (const u of sorted) {
+        const w = inputWeightOf(u);
+        if (selected.length > 0 && 48 + selectedInWeight + w + baseOutWeight > pq.MAX_STANDARD_TX_WEIGHT) break;
+        selected.push(u);
+        selectedVal += u.value;
+        selectedInWeight += w;
+      }
+    } else {
+      for (const u of sorted) {
+        const w = inputWeightOf(u);
+        selected.push(u);
+        selectedVal += u.value;
+        selectedInWeight += w;
+        const estWeightWithChange = 48 + selectedInWeight + baseOutWeight + changeOutWeight;
+        const estFee = Math.ceil((Math.ceil(estWeightWithChange / 4)) * rate);
+        if (selectedVal >= fixedOutTotal + estFee) break;
+      }
+    }
+
+    const txOutputs = [];
+    let fee = 0;
+    if (spendMax) {
+      const estWeight = 48 + selectedInWeight + baseOutWeight;
+      if (estWeight > pq.MAX_STANDARD_TX_WEIGHT) {
+        throw new Error(`Transaction weight (${estWeight} WU) exceeds standard limit (${pq.MAX_STANDARD_TX_WEIGHT} WU).`);
+      }
+      fee = Math.ceil((Math.ceil(estWeight / 4)) * rate);
+      const maxVal = selectedVal - fixedOutTotal - fee;
+      if (maxVal <= 546) throw new Error('Not enough balance');
+      for (const t of targets) {
+        txOutputs.push({ ...t, value: 'value' in t ? t.value : maxVal });
+      }
+    } else {
+      const weightNoChange = 48 + selectedInWeight + baseOutWeight;
+      const weightWithChange = weightNoChange + changeOutWeight;
+      const feeWithChange = Math.ceil((Math.ceil(weightWithChange / 4)) * rate);
+      const changeVal = selectedVal - fixedOutTotal - feeWithChange;
+      if (changeVal >= pqDust) {
+        if (weightWithChange > pq.MAX_STANDARD_TX_WEIGHT) {
+          throw new Error(`Transaction weight (${weightWithChange} WU) exceeds standard limit (${pq.MAX_STANDARD_TX_WEIGHT} WU).`);
+        }
+        fee = feeWithChange;
+        for (const t of targets) txOutputs.push({ ...t });
+        txOutputs.push({ address: changeAddress, value: changeVal });
+      } else {
+        const feeNoChange = Math.ceil((Math.ceil(weightNoChange / 4)) * rate);
+        if (selectedVal < fixedOutTotal + feeNoChange) throw new Error('Not enough balance');
+        if (weightNoChange > pq.MAX_STANDARD_TX_WEIGHT) {
+          throw new Error(`Transaction weight (${weightNoChange} WU) exceeds standard limit (${pq.MAX_STANDARD_TX_WEIGHT} WU).`);
+        }
+        fee = selectedVal - fixedOutTotal;
+        for (const t of targets) txOutputs.push({ ...t });
+      }
+    }
+
+    const tx = new bitcoin.Transaction();
+    tx.version = 2;
+    const spentOutputs = [];
+    for (const inp of selected) {
+      const txidHex = inp.txId || inp.txid;
+      tx.addInput(Buffer.from(txidHex, 'hex').reverse(), inp.vout, seq);
+      spentOutputs.push({
+        value: inp.value,
+        script: pq.marsAddressToOutputScript(inp.address, Marscoin.mainnet),
+      });
+    }
+    for (const out of txOutputs) {
+      const spk = out.script ? Buffer.from(out.script) : pq.marsAddressToOutputScript(out.address, Marscoin.mainnet);
+      tx.addOutput(spk, out.value);
+    }
+
+    if (!skipSigning) {
+      for (let i = 0; i < selected.length; i++) {
+        const inp = selected[i];
+        if (pq.isP2WPQHAddress(inp.address)) {
+          const signer = this._derivePQSignerForAddress(inp.address);
+          pq.signP2WPQHInput(tx, i, spentOutputs, signer);
+        } else {
+          const keyPair = bitcoin.ECPair.fromWIF(this._getWifForAddress(inp.address), Marscoin.mainnet);
+          const sighash = tx.hashForSignature(i, spentOutputs[i].script, bitcoin.Transaction.SIGHASH_ALL);
+          const sig = bitcoin.script.signature.encode(keyPair.sign(sighash), bitcoin.Transaction.SIGHASH_ALL);
+          const scriptSig = bitcoin.payments.p2pkh({ pubkey: keyPair.publicKey, signature: sig, network: Marscoin.mainnet }).input;
+          tx.setInputScript(i, scriptSig);
+        }
+      }
+    }
+
+    return { tx, inputs: selected, outputs: txOutputs, fee, psbt: null };
   }
 
   async getTxHex(adr) {
