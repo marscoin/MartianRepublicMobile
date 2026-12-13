@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public NIST ACVP / Marscoin Core PQ HD v1 test vector fixtures"
+paths = [
+  '''^tests/wallet/fixtures/pq/''',
+]
